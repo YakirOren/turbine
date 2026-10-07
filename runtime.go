@@ -37,7 +37,7 @@ type Runtime struct {
 	// (currently: NewStandalone). When set, Launch calls Bootstrap and Shutdown
 	// calls ResetBootstrapState.
 	ownedApp core.App
-	systemDB systemDatabase
+	systemDB SystemDatabase
 	config   *Config
 	logger   *slog.Logger // overrides app.Logger() for workflow + step logs when non-nil
 
@@ -103,7 +103,10 @@ func NewRuntime(app core.App, config Config) *Runtime {
 	drainCtx, drainCancel := context.WithCancel(baseCtx)
 	eb := newEventBus()
 
-	sysDB := newSQLiteSysDB(app, eb)
+	var sysDB SystemDatabase = config.SystemDatabase
+	if sysDB == nil {
+		sysDB = newSQLiteSysDB(app, eb)
+	}
 
 	rt := &Runtime{
 		ctx:                     baseCtx,
@@ -155,7 +158,7 @@ func (rt *Runtime) Launch() error {
 
 	rt.applicationID = rt.app.Settings().Meta.AppName
 
-	rt.systemDB.launch(rt.ctx)
+	rt.systemDB.Launch(rt.ctx)
 
 	// Recover pending workflows before starting the queue runner
 	// to avoid racing between recovery and dequeue
@@ -202,8 +205,8 @@ func (rt *Runtime) Launch() error {
 				return
 			}
 			cutoff := time.Now().Add(-rt.config.GCRetention)
-			if err := rt.systemDB.garbageCollectWorkflows(rt.ctx, garbageCollectWorkflowsInput{
-				cutoffTime: cutoff,
+			if err := rt.systemDB.GarbageCollectWorkflows(rt.ctx, GarbageCollectInput{
+				CutoffTime: cutoff,
 			}); err != nil {
 				rt.app.Logger().Error("workflow garbage collection failed", "error", err)
 			}
@@ -265,7 +268,7 @@ func (rt *Runtime) Shutdown() {
 	}
 
 	if rt.systemDB != nil {
-		rt.systemDB.shutdown(rt.ctx, timeout)
+		rt.systemDB.Shutdown(rt.ctx, timeout)
 	}
 
 	if rt.ownedApp != nil {
@@ -276,7 +279,7 @@ func (rt *Runtime) Shutdown() {
 // GarbageCollect removes completed workflows older than the configured retention period.
 func (rt *Runtime) GarbageCollect() error {
 	cutoff := time.Now().Add(-rt.config.GCRetention)
-	return rt.systemDB.garbageCollectWorkflows(rt.ctx, garbageCollectWorkflowsInput{cutoffTime: cutoff})
+	return rt.systemDB.GarbageCollectWorkflows(rt.ctx, GarbageCollectInput{CutoffTime: cutoff})
 }
 
 // baseLogger returns the runtime's configured logger, falling back to the app logger.

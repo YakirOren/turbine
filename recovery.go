@@ -32,11 +32,11 @@ func recoverPendingWorkflows(rt *Runtime, executorIDs []string) ([]Handle[any], 
 	}
 
 	pendingWorkflows, err := retryWithResult(rt.ctx, func() ([]Status, error) {
-		return rt.systemDB.listWorkflows(rt.ctx, listWorkflowsDBInput{
-			status:             []StatusType{StatusPending},
-			executorIDs:        executorIDs,
-			applicationVersion: appVersion,
-			loadInput:          true,
+		return rt.systemDB.ListWorkflows(rt.ctx, ListWorkflowsInput{
+			Status:             []StatusType{StatusPending},
+			ExecutorIDs:        executorIDs,
+			ApplicationVersion: appVersion,
+			LoadInput:          true,
 		})
 	}, withRetrierLogger(rt.app.Logger()))
 	if err != nil {
@@ -48,7 +48,7 @@ func recoverPendingWorkflows(rt *Runtime, executorIDs []string) ([]Handle[any], 
 	for _, wf := range pendingWorkflows {
 		if wf.QueueName != "" {
 			cleared, err := retryWithResult(rt.ctx, func() (bool, error) {
-				return rt.systemDB.clearQueueAssignment(rt.ctx, wf.ID)
+				return rt.systemDB.ClearQueueAssignment(rt.ctx, wf.ID)
 			}, withRetrierLogger(rt.app.Logger()))
 			if err != nil {
 				rt.app.Logger().Error("error clearing queue assignment", "workflow_id", wf.ID, "error", err)

@@ -226,12 +226,12 @@ func TestCancelWorkflowTransitionFlag(t *testing.T) {
 
 	// Cancel a PENDING workflow, should transition
 	wfID := "wf-cancel-flag-1"
-	input := insertStatusDBInput{status: makeStatus(wfID)}
-	if _, err := sysDB.insertStatus(context.Background(), input); err != nil {
+	input := InsertStatusInput{Status: makeStatus(wfID)}
+	if _, err := sysDB.InsertStatus(context.Background(), input); err != nil {
 		t.Fatal(err)
 	}
 
-	changed, err := sysDB.cancelWorkflow(context.Background(), cancelWorkflowDBInput{workflowID: wfID})
+	changed, err := sysDB.CancelWorkflow(context.Background(), CancelWorkflowInput{WorkflowID: wfID})
 	if err != nil {
 		t.Fatalf("cancelWorkflow failed: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestCancelWorkflowTransitionFlag(t *testing.T) {
 	}
 
 	// Cancel a non-existent workflow, should return error, changed=false
-	changed, err = sysDB.cancelWorkflow(context.Background(), cancelWorkflowDBInput{workflowID: "nonexistent"})
+	changed, err = sysDB.CancelWorkflow(context.Background(), CancelWorkflowInput{WorkflowID: "nonexistent"})
 	if err == nil {
 		t.Fatal("expected error for non-existent workflow")
 	}

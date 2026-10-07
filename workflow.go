@@ -133,15 +133,15 @@ func (h *baseHandle) GetWorkflowID() string {
 
 func (h *baseHandle) GetStatus() (Status, error) {
 	statuses, err := retryWithResult(h.runtime.ctx, func() ([]Status, error) {
-		return h.runtime.systemDB.listWorkflows(h.runtime.ctx, listWorkflowsDBInput{
-			workflowIDs: []string{h.workflowID},
+		return h.runtime.systemDB.ListWorkflows(h.runtime.ctx, ListWorkflowsInput{
+			WorkflowIDs: []string{h.workflowID},
 		})
 	}, withRetrierLogger(h.runtime.app.Logger()), withMaxRetries(3))
 	if err != nil {
 		return Status{}, fmt.Errorf("failed to get workflow status: %w", err)
 	}
 	if len(statuses) == 0 {
-		return Status{}, newErrWorkflowNotFound(h.workflowID)
+		return Status{}, NewErrWorkflowNotFound(h.workflowID)
 	}
 	return statuses[0], nil
 }
@@ -181,7 +181,7 @@ func (h *workflowPollingHandle[R]) GetResult(opts ...GetResultOption) (R, error)
 	}
 
 	encodedResult, err := retryWithResult(h.runtime.ctx, func() (*string, error) {
-		return h.runtime.systemDB.awaitWorkflowResult(h.runtime.ctx, h.workflowID, options.pollInterval)
+		return h.runtime.systemDB.AwaitWorkflowResult(h.runtime.ctx, h.workflowID, options.pollInterval)
 	}, withRetrierLogger(h.runtime.app.Logger()))
 	if err != nil {
 		return *new(R), err
@@ -463,7 +463,7 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 	// Lookup registry for registration-time options
 	registeredAny, exists := rt.workflowRegistry.Load(params.WorkflowName)
 	if !exists {
-		return nil, newErrWorkflowNotFound(params.WorkflowName)
+		return nil, NewErrWorkflowNotFound(params.WorkflowName)
 	}
 	registered := registeredAny.(workflowRegistryEntry)
 	if registered.MaxRetries > 0 {
@@ -538,13 +538,13 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 	}
 
 	ownerXID := core.GenerateDefaultRandomId()
-	insertInput := insertStatusDBInput{
-		status:            wfStatus,
-		maxRetries:        params.MaxRetries,
-		ownerXID:          &ownerXID,
-		incrementAttempts: params.isDequeue || params.isRecovery,
+	insertInput := InsertStatusInput{
+		Status:            wfStatus,
+		MaxRetries:        params.MaxRetries,
+		OwnerXID:          &ownerXID,
+		IncrementAttempts: params.isDequeue || params.isRecovery,
 	}
-	insertResult, err := rt.systemDB.insertStatus(rt.ctx, insertInput)
+	insertResult, err := rt.systemDB.InsertStatus(rt.ctx, insertInput)
 	if err != nil {
 		var ptErr *Error
 		if errors.As(err, &ptErr) && ptErr.Code == ErrDeadLetter {
@@ -556,9 +556,9 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 	// Check if we should skip execution
 	_, loaded := rt.activeWorkflowIDs.Load(workflowID)
 	shouldSkip := params.QueueName != "" ||
-		insertResult.status == StatusSuccess ||
-		insertResult.status == StatusError ||
-		(!params.isDequeue && !params.isRecovery && insertResult.ownerXID != ownerXID) ||
+		insertResult.Status == StatusSuccess ||
+		insertResult.Status == StatusError ||
+		(!params.isDequeue && !params.isRecovery && insertResult.OwnerXID != ownerXID) ||
 		loaded
 
 	if shouldSkip {
@@ -569,19 +569,19 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 	wfState := &workflowState{
 		workflowID:     workflowID,
 		workflowName:   params.WorkflowName,
-		recovering:     insertResult.hasSteps,
-		appStatus:      insertResult.appStatus,
-		appStatusColor: insertResult.appStatusColor,
+		recovering:     insertResult.HasSteps,
+		appStatus:      insertResult.AppStatus,
+		appStatusColor: insertResult.AppStatusColor,
 	}
 	wfState.stepID.Store(-1)
 	baseCtx := context.WithValue(rt.ctx, workflowStateKey, wfState)
 
 	// Apply deadline if set
 	var cancelTimeout context.CancelFunc
-	if insertResult.timeout > 0 && insertResult.workflowDeadline.IsZero() {
-		baseCtx, cancelTimeout = context.WithTimeout(baseCtx, insertResult.timeout)
-	} else if !insertResult.workflowDeadline.IsZero() {
-		baseCtx, cancelTimeout = context.WithDeadline(baseCtx, insertResult.workflowDeadline)
+	if insertResult.Timeout > 0 && insertResult.WorkflowDeadline.IsZero() {
+		baseCtx, cancelTimeout = context.WithTimeout(baseCtx, insertResult.Timeout)
+	} else if !insertResult.WorkflowDeadline.IsZero() {
+		baseCtx, cancelTimeout = context.WithDeadline(baseCtx, insertResult.WorkflowDeadline)
 	}
 
 	wfCtx := &ptContext{Context: baseCtx, runtime: rt}
@@ -614,18 +614,18 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 			// badge. The intermediate state is "still PENDING with new badge"
 			// which is harmless.
 			_ = retry(rt.ctx, func() error {
-				return rt.systemDB.updateAppStatus(rt.ctx, updateAppStatusDBInput{
-					workflowID:     workflowID,
-					appStatus:      "panicked",
-					appStatusColor: "red",
+				return rt.systemDB.UpdateAppStatus(rt.ctx, UpdateAppStatusInput{
+					WorkflowID:     workflowID,
+					AppStatus:      "panicked",
+					AppStatusColor: "red",
 				})
 			}, withRetrierLogger(rt.app.Logger()))
 			_ = retry(rt.ctx, func() error {
-				return rt.systemDB.updateWorkflowOutcome(rt.ctx, updateWorkflowOutcomeDBInput{
-					workflowID: workflowID,
-					status:     StatusError,
-					output:     nil,
-					errorMsg:   &panicMsg,
+				return rt.systemDB.UpdateWorkflowOutcome(rt.ctx, UpdateWorkflowOutcomeInput{
+					WorkflowID: workflowID,
+					Status:     StatusError,
+					Output:     nil,
+					ErrorMsg:   &panicMsg,
 				})
 			}, withRetrierLogger(rt.app.Logger()))
 			go rt.dispatchEvent(workflowID, params.WorkflowName, StatusError, nil, &panicMsg)
@@ -640,7 +640,7 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 		if errors.Is(fnErr, &Error{Code: ErrConflictingID}) {
 			rt.app.Logger().Warn("workflow ID conflict, waiting for existing workflow", "workflow_id", workflowID)
 			encoded, awaitErr := retryWithResult(rt.ctx, func() (*string, error) {
-				return rt.systemDB.awaitWorkflowResult(rt.ctx, workflowID, dbRetryInterval)
+				return rt.systemDB.AwaitWorkflowResult(rt.ctx, workflowID, dbRetryInterval)
 			}, withRetrierLogger(rt.app.Logger()))
 			outcomeChan <- workflowOutcome[any]{result: encoded, err: awaitErr}
 			close(outcomeChan)
@@ -653,7 +653,7 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 		if fnErr != nil && (rt.ctx.Err() != nil || errors.Is(fnErr, errShutdownInterrupt)) {
 			rt.app.Logger().Warn("workflow interrupted by shutdown, left for recovery", "workflow_id", workflowID, "source", "system")
 			if params.isRecovery || params.isDequeue {
-				if err := rt.systemDB.releaseRecoveryAttempt(context.Background(), workflowID); err != nil {
+				if err := rt.systemDB.ReleaseRecoveryAttempt(context.Background(), workflowID); err != nil {
 					rt.app.Logger().Error("release recovery attempt", "workflow_id", workflowID, "error", err)
 				}
 			}
@@ -685,11 +685,11 @@ func runWorkflowInternal(rt *Runtime, fn workflowFunc, input any, opts ...Workfl
 		}
 
 		recordErr := retry(rt.ctx, func() error {
-			return rt.systemDB.updateWorkflowOutcome(rt.ctx, updateWorkflowOutcomeDBInput{
-				workflowID: workflowID,
-				status:     outcomeStatus,
-				output:     encodedOutput,
-				errorMsg:   errorMsg,
+			return rt.systemDB.UpdateWorkflowOutcome(rt.ctx, UpdateWorkflowOutcomeInput{
+				WorkflowID: workflowID,
+				Status:     outcomeStatus,
+				Output:     encodedOutput,
+				ErrorMsg:   errorMsg,
 			})
 		}, withRetrierLogger(rt.app.Logger()))
 		if recordErr != nil {
@@ -833,10 +833,10 @@ func runAsStepInternal(ctx context.Context, rt *Runtime, fn stepFunc, opts ...St
 
 	if !stepOpts.skipCheckpoint {
 		// Check if already executed
-		recorded, err := retryWithResult(ctx, func() (*recordedResult, error) {
-			return rt.systemDB.checkOperationExecution(ctx, checkOperationExecutionDBInput{
-				workflowUUID: wfState.workflowID,
-				functionID:   stepID,
+		recorded, err := retryWithResult(ctx, func() (*RecordedResult, error) {
+			return rt.systemDB.CheckOperationExecution(ctx, CheckOperationExecutionInput{
+				WorkflowUUID: wfState.workflowID,
+				FunctionID:   stepID,
 			})
 		}, withRetrierLogger(rt.app.Logger()))
 		if err != nil {
@@ -846,10 +846,10 @@ func runAsStepInternal(ctx context.Context, rt *Runtime, fn stepFunc, opts ...St
 			rt.app.Logger().Debug("step replayed from checkpoint", "workflow_id", wfState.workflowID, "step", stepOpts.stepName, "step_id", stepID, "source", "system")
 			wfState.recovering = true
 			var stepErr error
-			if recorded.errorMsg != nil && *recorded.errorMsg != "" {
-				stepErr = errors.New(*recorded.errorMsg)
+			if recorded.ErrorMsg != nil && *recorded.ErrorMsg != "" {
+				stepErr = errors.New(*recorded.ErrorMsg)
 			}
-			return stepCheckpointedOutcome{value: recorded.output}, stepErr
+			return stepCheckpointedOutcome{value: recorded.Output}, stepErr
 		}
 
 		// Clear recovering flag, we've passed replay and are executing new steps
@@ -864,11 +864,11 @@ func runAsStepInternal(ctx context.Context, rt *Runtime, fn stepFunc, opts ...St
 	startTime := time.Now()
 
 	startErr := retry(ctx, func() error {
-		return rt.systemDB.recordOperationStart(ctx, recordOperationStartDBInput{
-			workflowUUID: wfState.workflowID,
-			functionID:   stepID,
-			functionName: stepOpts.stepName,
-			startedAt:    startTime.UnixMilli(),
+		return rt.systemDB.RecordOperationStart(ctx, RecordOperationStartInput{
+			WorkflowUUID: wfState.workflowID,
+			FunctionID:   stepID,
+			FunctionName: stepOpts.stepName,
+			StartedAt:    startTime.UnixMilli(),
 		})
 	}, withRetrierLogger(rt.app.Logger()))
 	if startErr != nil {
@@ -908,14 +908,14 @@ func runAsStepInternal(ctx context.Context, rt *Runtime, fn stepFunc, opts ...St
 	}
 
 	recErr := retry(ctx, func() error {
-		return rt.systemDB.recordOperationResult(ctx, recordOperationResultDBInput{
-			workflowUUID: wfState.workflowID,
-			functionID:   stepID,
-			functionName: stepOpts.stepName,
-			output:       encodedOutput,
-			errorMsg:     errorMsg,
-			startedAt:    startTime.UnixMilli(),
-			endedAt:      endTime.UnixMilli(),
+		return rt.systemDB.RecordOperationResult(ctx, RecordOperationResultInput{
+			WorkflowUUID: wfState.workflowID,
+			FunctionID:   stepID,
+			FunctionName: stepOpts.stepName,
+			Output:       encodedOutput,
+			ErrorMsg:     errorMsg,
+			StartedAt:    startTime.UnixMilli(),
+			EndedAt:      endTime.UnixMilli(),
 		})
 	}, withRetrierLogger(rt.app.Logger()))
 	if recErr != nil {
@@ -997,7 +997,7 @@ func Send(ctx Context, destinationID string, message any, topic string) error {
 			return fmt.Errorf("cannot call Send within a step")
 		}
 		_, err = Do(ctx, func(stepCtx context.Context) (any, error) {
-			in := sendInput{
+			in := SendInput{
 				DestinationUUID: destinationID,
 				Topic:           topic,
 				Message:         encoded,
@@ -1006,13 +1006,13 @@ func Send(ctx Context, destinationID string, message any, topic string) error {
 				in.ProducerWorkflow = stepState.workflowID
 				in.ProducerStepID = int(stepState.stepID.Load())
 			}
-			return nil, rt.systemDB.send(stepCtx, in)
+			return nil, rt.systemDB.Send(stepCtx, in)
 		}, WithStepName("pt.send"))
 		return err
 	}
 
 	return retry(ctx, func() error {
-		return rt.systemDB.send(ctx, sendInput{
+		return rt.systemDB.Send(ctx, SendInput{
 			DestinationUUID: destinationID,
 			Topic:           topic,
 			Message:         encoded,
@@ -1044,10 +1044,10 @@ func Recv[R any](ctx Context, topic string, timeout time.Duration) (R, bool, err
 	}
 
 	stepID := wfState.nextStepID()
-	recorded, err := retryWithResult(ctx, func() (*recordedResult, error) {
-		return rt.systemDB.checkOperationExecution(ctx, checkOperationExecutionDBInput{
-			workflowUUID: wfState.workflowID,
-			functionID:   stepID,
+	recorded, err := retryWithResult(ctx, func() (*RecordedResult, error) {
+		return rt.systemDB.CheckOperationExecution(ctx, CheckOperationExecutionInput{
+			WorkflowUUID: wfState.workflowID,
+			FunctionID:   stepID,
 		})
 	}, withRetrierLogger(rt.app.Logger()))
 	if err != nil {
@@ -1055,18 +1055,18 @@ func Recv[R any](ctx Context, topic string, timeout time.Duration) (R, bool, err
 	}
 	if recorded != nil {
 		wfState.recovering = true
-		return decodeRecvOutput[R](recorded.output)
+		return decodeRecvOutput[R](recorded.Output)
 	}
 	wfState.recovering = false
 
 	waitCtx, stop := drainAwareContext(ctx, rt)
 	defer stop()
 	encoded, err := retryWithResult(waitCtx, func() (*string, error) {
-		return rt.systemDB.recv(waitCtx, recvInput{
-			workflowUUID: wfState.workflowID,
-			functionID:   stepID,
-			topic:        topic,
-			timeout:      timeout,
+		return rt.systemDB.Recv(waitCtx, RecvInput{
+			WorkflowUUID: wfState.workflowID,
+			FunctionID:   stepID,
+			Topic:        topic,
+			Timeout:      timeout,
 		})
 	}, withRetrierLogger(rt.app.Logger()))
 	if err != nil {
@@ -1126,7 +1126,7 @@ func SetValue(ctx Context, key string, value any) error {
 	}
 
 	_, err = Do(ctx, func(ctx context.Context) (any, error) {
-		return nil, rt.systemDB.setEvent(ctx, setValueInput{
+		return nil, rt.systemDB.SetEvent(ctx, SetEventInput{
 			WorkflowUUID: wfState.workflowID,
 			Key:          key,
 			Value:        encoded,
@@ -1139,10 +1139,10 @@ func SetValue(ctx Context, key string, value any) error {
 func GetValue[R any](ctx Context, targetWorkflowID string, key string, timeout time.Duration) (R, error) {
 	rt := runtimeFromContext(ctx)
 	encoded, err := retryWithResult(ctx, func() (*string, error) {
-		return rt.systemDB.getEvent(ctx, getEventInput{
-			targetWorkflowUUID: targetWorkflowID,
-			key:                key,
-			timeout:            timeout,
+		return rt.systemDB.GetEvent(ctx, GetEventInput{
+			TargetWorkflowUUID: targetWorkflowID,
+			Key:                key,
+			Timeout:            timeout,
 		})
 	}, withRetrierLogger(rt.app.Logger()))
 	if err != nil {
@@ -1212,7 +1212,7 @@ func durableSleep(ctx Context, name string, wakeUpAt func() time.Time) error {
 	// Stretch the step to the wake-up time so it shows the real sleep.
 	rt := runtimeFromContext(ctx)
 	return retry(ctx, func() error {
-		return rt.systemDB.recordOperationEnd(ctx, wfState.workflowID, stepID, wakeUpMs)
+		return rt.systemDB.RecordOperationEnd(ctx, wfState.workflowID, stepID, wakeUpMs)
 	}, withRetrierLogger(rt.app.Logger()))
 }
 
@@ -1230,7 +1230,7 @@ func Retrieve[R any](rt *Runtime, workflowID string) Handle[R] {
 func (rt *Runtime) Cancel(workflowID string) error {
 	var transitioned bool
 	err := retry(rt.ctx, func() error {
-		changed, err := rt.systemDB.cancelWorkflow(rt.ctx, cancelWorkflowDBInput{workflowID: workflowID})
+		changed, err := rt.systemDB.CancelWorkflow(rt.ctx, CancelWorkflowInput{WorkflowID: workflowID})
 		if err != nil {
 			return err
 		}
@@ -1257,10 +1257,10 @@ func (rt *Runtime) Cancel(workflowID string) error {
 // Resume resumes a cancelled workflow.
 func (rt *Runtime) Resume(workflowID string) error {
 	err := retry(rt.ctx, func() error {
-		return rt.systemDB.resumeWorkflow(rt.ctx, resumeWorkflowDBInput{
-			workflowID: workflowID,
-			executorID: rt.executorID,
-			appVersion: rt.applicationVersion,
+		return rt.systemDB.ResumeWorkflow(rt.ctx, ResumeWorkflowInput{
+			WorkflowID: workflowID,
+			ExecutorID: rt.executorID,
+			AppVersion: rt.applicationVersion,
 		})
 	}, withRetrierLogger(rt.app.Logger()), withMaxRetries(3))
 	if err != nil {
@@ -1274,78 +1274,78 @@ func (rt *Runtime) Resume(workflowID string) error {
 // unexported apply method, callers consume options returned by WithStatus,
 // WithLimit, etc., but cannot define their own implementations.
 type ListOption interface {
-	apply(*listWorkflowsDBInput)
+	apply(*ListWorkflowsInput)
 }
 
-type listOptionFunc func(*listWorkflowsDBInput)
+type listOptionFunc func(*ListWorkflowsInput)
 
-func (f listOptionFunc) apply(in *listWorkflowsDBInput) { f(in) }
+func (f listOptionFunc) apply(in *ListWorkflowsInput) { f(in) }
 
 // WithStatus filters results to workflows in any of the given statuses.
 func WithStatus(statuses ...StatusType) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.status = statuses })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.Status = statuses })
 }
 
 // WithWorkflowNames filters results to workflows registered under any of the given names.
 func WithWorkflowNames(names ...string) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.workflowName = names })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.WorkflowName = names })
 }
 
 // WithExecutorIDs filters results to workflows executed by any of the given executor IDs.
 func WithExecutorIDs(ids ...string) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.executorIDs = ids })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.ExecutorIDs = ids })
 }
 
 // WithApplicationVersions filters results to workflows recorded against any of the given versions.
 func WithApplicationVersions(versions ...string) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.applicationVersion = versions })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.ApplicationVersion = versions })
 }
 
 // WithWorkflowIDs filters results to workflows with any of the given IDs.
 func WithWorkflowIDs(ids ...string) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.workflowIDs = ids })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.WorkflowIDs = ids })
 }
 
 // WithLimit caps the number of results returned. A value of zero means no limit.
 func WithLimit(n int) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.limit = n })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.Limit = n })
 }
 
 // WithLoadInput populates Status.Input for each returned row. Off by default for efficiency.
 func WithLoadInput() ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.loadInput = true })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.LoadInput = true })
 }
 
 // WithSortAscending sorts results by creation time ascending. Default is descending.
 func WithSortAscending() ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.sortAscending = true })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.SortAscending = true })
 }
 
 // WithCreatedBefore filters results to workflows created strictly before t.
 func WithCreatedBefore(t time.Time) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.createdBefore = &t })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.CreatedBefore = &t })
 }
 
 // WithCreatedAfter filters results to workflows created strictly after t.
 func WithCreatedAfter(t time.Time) ListOption {
-	return listOptionFunc(func(o *listWorkflowsDBInput) { o.createdAfter = &t })
+	return listOptionFunc(func(o *ListWorkflowsInput) { o.CreatedAfter = &t })
 }
 
 // List returns workflows matching the given filters.
 func (rt *Runtime) List(opts ...ListOption) ([]Status, error) {
-	var input listWorkflowsDBInput
+	var input ListWorkflowsInput
 	for _, o := range opts {
 		o.apply(&input)
 	}
 	return retryWithResult(rt.ctx, func() ([]Status, error) {
-		return rt.systemDB.listWorkflows(rt.ctx, input)
+		return rt.systemDB.ListWorkflows(rt.ctx, input)
 	}, withRetrierLogger(rt.app.Logger()), withMaxRetries(3))
 }
 
 // Steps returns the execution steps for a workflow.
 func (rt *Runtime) Steps(workflowID string) ([]StepInfo, error) {
-	steps, err := retryWithResult(rt.ctx, func() ([]stepInfo, error) {
-		return rt.systemDB.getWorkflowSteps(rt.ctx, getWorkflowStepsInput{workflowID: workflowID})
+	steps, err := retryWithResult(rt.ctx, func() ([]StepRecord, error) {
+		return rt.systemDB.GetWorkflowSteps(rt.ctx, GetWorkflowStepsInput{WorkflowID: workflowID})
 	}, withRetrierLogger(rt.app.Logger()), withMaxRetries(3))
 	if err != nil {
 		return nil, err
@@ -1353,21 +1353,21 @@ func (rt *Runtime) Steps(workflowID string) ([]StepInfo, error) {
 	result := make([]StepInfo, len(steps))
 	for i, s := range steps {
 		result[i] = StepInfo{
-			WorkflowID:   s.workflowUUID,
-			FunctionID:   s.functionID,
-			FunctionName: s.functionName,
+			WorkflowID:   s.WorkflowUUID,
+			FunctionID:   s.FunctionID,
+			FunctionName: s.FunctionName,
 		}
-		if s.output != nil {
-			result[i].Output = *s.output
+		if s.Output != nil {
+			result[i].Output = *s.Output
 		}
-		if s.errorMsg != nil {
-			result[i].Error = *s.errorMsg
+		if s.ErrorMsg != nil {
+			result[i].Error = *s.ErrorMsg
 		}
-		if s.startedAt != nil {
-			result[i].StartedAt = *s.startedAt
+		if s.StartedAt != nil {
+			result[i].StartedAt = *s.StartedAt
 		}
-		if s.endedAt != nil {
-			result[i].EndedAt = *s.endedAt
+		if s.EndedAt != nil {
+			result[i].EndedAt = *s.EndedAt
 		}
 	}
 	return result, nil

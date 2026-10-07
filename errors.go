@@ -50,7 +50,10 @@ func (e *Error) Is(target error) bool {
 	return t.Code != 0 && e.Code == t.Code
 }
 
-func newErrWorkflowConflict(workflowID, message string) *Error {
+// NewErrWorkflowConflict returns the ErrWorkflowConflict error. SystemDatabase
+// implementations return it from InsertStatus when an existing workflow with
+// the same ID has a different name or queue. message may be empty.
+func NewErrWorkflowConflict(workflowID, message string) *Error {
 	msg := fmt.Sprintf("Conflicting workflow invocation with the same ID (%s)", workflowID)
 	if message != "" {
 		msg += ": " + message
@@ -58,7 +61,10 @@ func newErrWorkflowConflict(workflowID, message string) *Error {
 	return &Error{Message: msg, Code: ErrWorkflowConflict, WorkflowID: workflowID}
 }
 
-func newErrWorkflowNotFound(workflowID string) *Error {
+// NewErrWorkflowNotFound returns the ErrWorkflowNotFound error. SystemDatabase
+// implementations return it when an operation targets a workflow that does not
+// exist (see the method docs for which operations).
+func NewErrWorkflowNotFound(workflowID string) *Error {
 	return &Error{Message: fmt.Sprintf("workflow %s does not exist", workflowID), Code: ErrWorkflowNotFound, WorkflowID: workflowID}
 }
 
@@ -66,15 +72,22 @@ func newErrRegistrationConflict(name string) *Error {
 	return &Error{Message: fmt.Sprintf("%s is already registered", name), Code: ErrRegistrationConflict}
 }
 
-func newErrAwaitCancelled(workflowID string) *Error {
+// NewErrAwaitCancelled returns the ErrAwaitCancelled error, returned by
+// SystemDatabase.AwaitWorkflowResult for a cancelled workflow.
+func NewErrAwaitCancelled(workflowID string) *Error {
 	return &Error{Message: fmt.Sprintf("Awaited workflow %s was cancelled", workflowID), Code: ErrAwaitCancelled, WorkflowID: workflowID}
 }
 
-func newErrCancelled(workflowID string) *Error {
+// NewErrCancelled returns the ErrCancelled error, returned by
+// SystemDatabase.CheckOperationExecution when the running workflow was cancelled.
+func NewErrCancelled(workflowID string) *Error {
 	return &Error{Message: fmt.Sprintf("Workflow %s was cancelled", workflowID), Code: ErrCancelled}
 }
 
-func newErrDeadLetter(workflowID string, maxRetries int) *Error {
+// NewErrDeadLetter returns the ErrDeadLetter error, returned by
+// SystemDatabase.InsertStatus and AwaitWorkflowResult for workflows that
+// exceeded their maximum recovery attempts.
+func NewErrDeadLetter(workflowID string, maxRetries int) *Error {
 	return &Error{Message: fmt.Sprintf("Workflow %s has been moved to the dead-letter queue after exceeding the maximum of %d retries", workflowID, maxRetries), Code: ErrDeadLetter, WorkflowID: workflowID, MaxRetries: maxRetries}
 }
 
@@ -82,6 +95,8 @@ func newErrMaxRetries(workflowID, stepName string, maxRetries int, err error) *E
 	return &Error{Message: fmt.Sprintf("Step %s has exceeded its maximum of %d retries: %v", stepName, maxRetries, err), Code: ErrMaxRetries, WorkflowID: workflowID, StepName: stepName, MaxRetries: maxRetries, wrappedErr: err}
 }
 
-func newErrDeduplicated(workflowID, queueName, deduplicationID string) *Error {
+// NewErrDeduplicated returns the ErrDeduplicated error, returned by
+// SystemDatabase.InsertStatus when the queue deduplication ID is already in use.
+func NewErrDeduplicated(workflowID, queueName, deduplicationID string) *Error {
 	return &Error{Message: fmt.Sprintf("Workflow %s was deduplicated due to an existing workflow in queue %s with deduplication ID %s", workflowID, queueName, deduplicationID), Code: ErrDeduplicated, WorkflowID: workflowID, QueueName: queueName, DeduplicationID: deduplicationID}
 }

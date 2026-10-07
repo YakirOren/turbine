@@ -17,6 +17,14 @@ type Config struct {
 	ShutdownTimeout    time.Duration // Max drain duration on Shutdown. 0 = use default (30s).
 	Logger             *slog.Logger  // Optional: overrides the default logger used by LoggerFrom and ctx.Logger().
 
+	// SystemDatabase is optional. When nil, the built-in SQLite (PocketBase)
+	// implementation is used. When set, the pt_* execution collections are still
+	// created in PocketBase (migrations, dashboard, schedules, webhooks and
+	// alert channels keep using them), but workflow execution state (statuses,
+	// steps, queues, notifications, events and the KV store) lives in the
+	// provided implementation.
+	SystemDatabase SystemDatabase
+
 	// AllowPrivateAddresses opts out of the SSRF guard that blocks outbound webhook
 	// and alert-channel delivery to loopback / link-local / RFC1918 / CGNAT
 	// addresses. Leave false in any multi-tenant or internet-exposed deployment.

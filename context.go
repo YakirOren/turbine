@@ -113,10 +113,10 @@ func setAppStatus(ctx context.Context, rt *Runtime, label, color string) error {
 	if wfState.recovering || (wfState.appStatus == label && wfState.appStatusColor == color) {
 		return nil
 	}
-	err := rt.systemDB.updateAppStatus(ctx, updateAppStatusDBInput{
-		workflowID:     wfState.workflowID,
-		appStatus:      label,
-		appStatusColor: color,
+	err := rt.systemDB.UpdateAppStatus(ctx, UpdateAppStatusInput{
+		WorkflowID:     wfState.workflowID,
+		AppStatus:      label,
+		AppStatusColor: color,
 	})
 	if err != nil {
 		return err

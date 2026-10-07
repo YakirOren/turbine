@@ -118,7 +118,7 @@ func (qr *queueRunner) runQueue(rt *Runtime, queue WorkflowQueue) {
 			partitionKeys := []string{""}
 			if queue.PartitionQueue {
 				parts, err := retryWithResult(rt.ctx, func() ([]string, error) {
-					return rt.systemDB.getQueuePartitions(rt.ctx, queue.Name)
+					return rt.systemDB.GetQueuePartitions(rt.ctx, queue.Name)
 				}, withRetrierLogger(queueLogger))
 				if err != nil {
 					skipDequeue = true
@@ -138,18 +138,18 @@ func (qr *queueRunner) runQueue(rt *Runtime, queue WorkflowQueue) {
 					limit = defaultMaxTasksPerIteration
 				}
 
-				workflows, err := retryWithResult(rt.ctx, func() ([]dequeuedWorkflow, error) {
-					return rt.systemDB.dequeueWorkflows(rt.ctx, dequeueWorkflowsInput{
-						queueName:         queue.Name,
-						executorID:        rt.executorID,
-						appVersion:        rt.applicationVersion,
-						limit:             limit,
-						workerConcurrency: queue.WorkerConcurrency,
-						globalConcurrency: queue.GlobalConcurrency,
-						priorityEnabled:   queue.PriorityEnabled,
-						rateLimit:         queue.RateLimit,
-						partitioned:       queue.PartitionQueue,
-						partitionKey:      partKey,
+				workflows, err := retryWithResult(rt.ctx, func() ([]DequeuedWorkflow, error) {
+					return rt.systemDB.DequeueWorkflows(rt.ctx, DequeueWorkflowsInput{
+						QueueName:         queue.Name,
+						ExecutorID:        rt.executorID,
+						AppVersion:        rt.applicationVersion,
+						Limit:             limit,
+						WorkerConcurrency: queue.WorkerConcurrency,
+						GlobalConcurrency: queue.GlobalConcurrency,
+						PriorityEnabled:   queue.PriorityEnabled,
+						RateLimit:         queue.RateLimit,
+						Partitioned:       queue.PartitionQueue,
+						PartitionKey:      partKey,
 					})
 				}, withRetrierLogger(queueLogger))
 				if err != nil {
@@ -158,18 +158,18 @@ func (qr *queueRunner) runQueue(rt *Runtime, queue WorkflowQueue) {
 				}
 
 				for _, wf := range workflows {
-					wfFQN, ok := rt.workflowCustomNameToFQN.Load(wf.name)
+					wfFQN, ok := rt.workflowCustomNameToFQN.Load(wf.Name)
 					if !ok {
-						queueLogger.Error("workflow not found in registry", "workflow_name", wf.name)
+						queueLogger.Error("workflow not found in registry", "workflow_name", wf.Name)
 						continue
 					}
 					registeredAny, exists := rt.workflowRegistry.Load(wfFQN.(string))
 					if !exists {
-						queueLogger.Error("workflow not in registry", "workflow_name", wf.name)
+						queueLogger.Error("workflow not in registry", "workflow_name", wf.Name)
 						continue
 					}
 					registered := registeredAny.(workflowRegistryEntry)
-					_, err := registered.wrappedFunction(rt, wf.input, WithID(wf.workflowID), withIsDequeue())
+					_, err := registered.wrappedFunction(rt, wf.Input, WithID(wf.WorkflowID), withIsDequeue())
 					if err != nil {
 						queueLogger.Error("error running queued workflow", "error", err)
 					}
@@ -178,10 +178,10 @@ func (qr *queueRunner) runQueue(rt *Runtime, queue WorkflowQueue) {
 		}()
 
 		// Wait for enqueue event or shutdown
-		enqueueCh := rt.systemDB.waitForEnqueue(rt.drainCtx, queue.Name)
+		enqueueCh := rt.systemDB.WaitForEnqueue(rt.drainCtx, queue.Name)
 		select {
 		case <-rt.drainCtx.Done():
-			rt.systemDB.stopWaitForEnqueue(queue.Name, enqueueCh)
+			rt.systemDB.StopWaitForEnqueue(queue.Name, enqueueCh)
 			queueLogger.Debug("queue goroutine stopping", "cause", "draining")
 			return
 		case <-enqueueCh:

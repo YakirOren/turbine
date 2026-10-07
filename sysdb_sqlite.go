@@ -19,6 +19,9 @@ const (
 	dbRetryInterval     = 1 * time.Second
 )
 
+// Compile-time check that the SQLite implementation satisfies SystemDatabase.
+var _ SystemDatabase = (*sqliteSysDB)(nil)
+
 type sqliteSysDB struct {
 	app      core.App
 	eventBus *eventBus
@@ -34,12 +37,12 @@ func newSQLiteSysDB(app core.App, eb *eventBus) *sqliteSysDB {
 	}
 }
 
-func (s *sqliteSysDB) launch(ctx context.Context) {
+func (s *sqliteSysDB) Launch(ctx context.Context) {
 	s.launched = true
 	s.logger.Debug("SQLite system database launched")
 }
 
-func (s *sqliteSysDB) shutdown(ctx context.Context, timeout time.Duration) {
+func (s *sqliteSysDB) Shutdown(ctx context.Context, timeout time.Duration) {
 	s.launched = false
 	s.logger.Debug("SQLite system database shut down")
 }
@@ -63,7 +66,7 @@ func (s *sqliteSysDB) workflowExists(workflowID string) error {
 		Row(&exists)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return newErrWorkflowNotFound(workflowID)
+			return NewErrWorkflowNotFound(workflowID)
 		}
 		return fmt.Errorf("failed to check workflow existence: %w", err)
 	}
@@ -78,35 +81,35 @@ func isSQLiteUniqueViolation(err error) bool {
 	return strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
-func (s *sqliteSysDB) insertStatus(ctx context.Context, input insertStatusDBInput) (*insertWorkflowResult, error) {
+func (s *sqliteSysDB) InsertStatus(ctx context.Context, input InsertStatusInput) (*InsertWorkflowResult, error) {
 	attempts := 1
-	if input.status.Status == StatusEnqueued {
+	if input.Status.Status == StatusEnqueued {
 		attempts = 0
 	}
 
 	updatedAt := time.Now()
-	if !input.status.UpdatedAt.IsZero() {
-		updatedAt = input.status.UpdatedAt
+	if !input.Status.UpdatedAt.IsZero() {
+		updatedAt = input.Status.UpdatedAt
 	}
 
 	var deadline int64
-	if !input.status.Deadline.IsZero() {
-		deadline = input.status.Deadline.UnixMilli()
+	if !input.Status.Deadline.IsZero() {
+		deadline = input.Status.Deadline.UnixMilli()
 	}
 
 	var timeoutMs int64
-	if input.status.Timeout > 0 {
-		timeoutMs = input.status.Timeout.Round(time.Millisecond).Milliseconds()
+	if input.Status.Timeout > 0 {
+		timeoutMs = input.Status.Timeout.Round(time.Millisecond).Milliseconds()
 	}
 
-	applicationVersion := input.status.ApplicationVersion
+	applicationVersion := input.Status.ApplicationVersion
 
-	deduplicationID := input.status.DeduplicationID
-	queuePartitionKey := input.status.QueuePartitionKey
-	parentWorkflowID := input.status.ParentWorkflowID
+	deduplicationID := input.Status.DeduplicationID
+	queuePartitionKey := input.Status.QueuePartitionKey
+	parentWorkflowID := input.Status.ParentWorkflowID
 
 	recoveryIncrement := 0
-	if input.incrementAttempts {
+	if input.IncrementAttempts {
 		recoveryIncrement = 1
 	}
 
@@ -139,19 +142,19 @@ func (s *sqliteSysDB) insertStatus(ctx context.Context, input insertStatusDBInpu
 	RETURNING recovery_attempts, status, name, queue_name, workflow_timeout_ms, workflow_deadline_epoch_ms, owner_xid, COALESCE(app_status, ''), COALESCE(app_status_color, ''),
 		(SELECT COUNT(*) > 0 FROM pt_operation_outputs WHERE workflow_id = pt_workflow_status.id)`
 
-	var result insertWorkflowResult
+	var result InsertWorkflowResult
 	var timeoutMSResult int64
 	var workflowDeadlineEpochMS int64
 	var queueNameReturn, ownerXIDReturn string
 
 	ownerXID := ""
-	if input.ownerXID != nil {
-		ownerXID = *input.ownerXID
+	if input.OwnerXID != nil {
+		ownerXID = *input.OwnerXID
 	}
 
 	inputs := ""
-	if input.status.Input != nil {
-		switch v := input.status.Input.(type) {
+	if input.Status.Input != nil {
+		switch v := input.Status.Input.(type) {
 		case string:
 			inputs = v
 		case *string:
@@ -162,70 +165,70 @@ func (s *sqliteSysDB) insertStatus(ctx context.Context, input insertStatusDBInpu
 	}
 
 	err := s.app.DB().NewQuery(query).Bind(dbx.Params{
-		"id":            input.status.ID,
-		"status":        input.status.Status,
-		"name":          input.status.Name,
-		"queue_name":    input.status.QueueName,
-		"executor_id":   input.status.ExecutorID,
+		"id":            input.Status.ID,
+		"status":        input.Status.Status,
+		"name":          input.Status.Name,
+		"queue_name":    input.Status.QueueName,
+		"executor_id":   input.Status.ExecutorID,
 		"app_version":   applicationVersion,
-		"app_id":        input.status.ApplicationID,
-		"created_at":    input.status.CreatedAt.Round(time.Millisecond).UnixMilli(),
+		"app_id":        input.Status.ApplicationID,
+		"created_at":    input.Status.CreatedAt.Round(time.Millisecond).UnixMilli(),
 		"attempts":      attempts,
 		"updated_at":    updatedAt.UnixMilli(),
 		"timeout_ms":    timeoutMs,
 		"deadline_ms":   deadline,
 		"inputs":        inputs,
 		"dedup_id":      deduplicationID,
-		"priority":      input.status.Priority,
+		"priority":      input.Status.Priority,
 		"partition_key": queuePartitionKey,
 		"owner_xid":     ownerXID,
 		"parent_wf_id":  parentWorkflowID,
 		"tags": func() string {
-			if len(input.status.Tags) == 0 {
+			if len(input.Status.Tags) == 0 {
 				return "[]"
 			}
-			b, _ := json.Marshal(input.status.Tags)
+			b, _ := json.Marshal(input.Status.Tags)
 			return string(b)
 		}(),
-		"summary":          input.status.Summary,
+		"summary":          input.Status.Summary,
 		"enqueued_status1": string(StatusEnqueued),
 		"enqueued_status2": string(StatusEnqueued),
 		"recovery_inc":     recoveryIncrement,
-	}).Row(&result.attempts, &result.status, &result.name, &queueNameReturn, &timeoutMSResult, &workflowDeadlineEpochMS, &ownerXIDReturn, &result.appStatus, &result.appStatusColor, &result.hasSteps)
+	}).Row(&result.Attempts, &result.Status, &result.Name, &queueNameReturn, &timeoutMSResult, &workflowDeadlineEpochMS, &ownerXIDReturn, &result.AppStatus, &result.AppStatusColor, &result.HasSteps)
 
-	result.ownerXID = ownerXIDReturn
+	result.OwnerXID = ownerXIDReturn
 	if queueNameReturn != "" {
-		result.queueName = &queueNameReturn
+		result.QueueName = &queueNameReturn
 	}
-	if result.status == StatusEnqueued && queueNameReturn != "" {
+	if result.Status == StatusEnqueued && queueNameReturn != "" {
 		s.eventBus.Notify("queue::" + queueNameReturn)
 	}
 	if err != nil {
 		if isSQLiteUniqueViolation(err) {
-			return nil, newErrDeduplicated(input.status.ID, input.status.QueueName, input.status.DeduplicationID)
+			return nil, NewErrDeduplicated(input.Status.ID, input.Status.QueueName, input.Status.DeduplicationID)
 		}
 		return nil, fmt.Errorf("failed to insert workflow status: %w", err)
 	}
 
 	if timeoutMSResult > 0 {
-		result.timeout = time.Duration(timeoutMSResult) * time.Millisecond
+		result.Timeout = time.Duration(timeoutMSResult) * time.Millisecond
 	}
 	if workflowDeadlineEpochMS > 0 {
-		result.workflowDeadline = time.Unix(0, workflowDeadlineEpochMS*int64(time.Millisecond))
+		result.WorkflowDeadline = time.Unix(0, workflowDeadlineEpochMS*int64(time.Millisecond))
 	}
 
-	if len(input.status.Name) > 0 && result.name != input.status.Name {
-		return nil, newErrWorkflowConflict(input.status.ID, fmt.Sprintf("Workflow already exists with a different name: %s, but the provided name is: %s", result.name, input.status.Name))
+	if len(input.Status.Name) > 0 && result.Name != input.Status.Name {
+		return nil, NewErrWorkflowConflict(input.Status.ID, fmt.Sprintf("Workflow already exists with a different name: %s, but the provided name is: %s", result.Name, input.Status.Name))
 	}
-	if len(input.status.QueueName) > 0 && result.queueName != nil && input.status.QueueName != *result.queueName {
-		return nil, newErrWorkflowConflict(input.status.ID, fmt.Sprintf("Workflow already exists in a different queue: %s, but the provided queue is: %s", *result.queueName, input.status.QueueName))
+	if len(input.Status.QueueName) > 0 && result.QueueName != nil && input.Status.QueueName != *result.QueueName {
+		return nil, NewErrWorkflowConflict(input.Status.ID, fmt.Sprintf("Workflow already exists in a different queue: %s, but the provided queue is: %s", *result.QueueName, input.Status.QueueName))
 	}
 
-	if result.status != StatusSuccess && result.status != StatusError &&
-		input.maxRetries > 0 && result.attempts > input.maxRetries+1 {
+	if result.Status != StatusSuccess && result.Status != StatusError &&
+		input.MaxRetries > 0 && result.Attempts > input.MaxRetries+1 {
 
 		dlqErr := s.app.RunInTransaction(func(txApp core.App) error {
-			record, err := txApp.FindRecordById(collectionStatus, input.status.ID)
+			record, err := txApp.FindRecordById(collectionStatus, input.Status.ID)
 			if err != nil {
 				return err
 			}
@@ -240,14 +243,14 @@ func (s *sqliteSysDB) insertStatus(ctx context.Context, input insertStatusDBInpu
 		if dlqErr != nil {
 			return nil, fmt.Errorf("failed to update workflow to %s: %w", StatusMaxRecoveryAttemptsExceeded, dlqErr)
 		}
-		s.eventBus.Notify("workflow::" + input.status.ID)
-		return nil, newErrDeadLetter(input.status.ID, input.maxRetries)
+		s.eventBus.Notify("workflow::" + input.Status.ID)
+		return nil, NewErrDeadLetter(input.Status.ID, input.MaxRetries)
 	}
 
 	return &result, nil
 }
 
-func (s *sqliteSysDB) listWorkflows(ctx context.Context, input listWorkflowsDBInput) ([]Status, error) {
+func (s *sqliteSysDB) ListWorkflows(ctx context.Context, input ListWorkflowsInput) ([]Status, error) {
 	cols := []string{
 		"id", "status", "name", "executor_id", "created_at_epoch_ms", "updated_at_epoch_ms",
 		"application_version", "application_id", "recovery_attempts", "queue_name",
@@ -255,62 +258,62 @@ func (s *sqliteSysDB) listWorkflows(ctx context.Context, input listWorkflowsDBIn
 		"deduplication_id", "priority", "queue_partition_key", "forked_from_workflow_id", "parent_workflow_id",
 		"app_status", "app_status_color", "tags", "summary",
 	}
-	if input.loadInput {
+	if input.LoadInput {
 		cols = append(cols, "inputs")
 	}
 
 	q := s.app.DB().Select(cols...).From("pt_workflow_status")
 
-	if len(input.status) > 0 {
-		vals := make([]any, len(input.status))
-		for i, s := range input.status {
+	if len(input.Status) > 0 {
+		vals := make([]any, len(input.Status))
+		for i, s := range input.Status {
 			vals[i] = string(s)
 		}
 		q.AndWhere(dbx.In("status", vals...))
 	}
-	if len(input.workflowName) > 0 {
-		vals := make([]any, len(input.workflowName))
-		for i, n := range input.workflowName {
+	if len(input.WorkflowName) > 0 {
+		vals := make([]any, len(input.WorkflowName))
+		for i, n := range input.WorkflowName {
 			vals[i] = n
 		}
 		q.AndWhere(dbx.In("name", vals...))
 	}
-	if len(input.executorIDs) > 0 {
-		vals := make([]any, len(input.executorIDs))
-		for i, e := range input.executorIDs {
+	if len(input.ExecutorIDs) > 0 {
+		vals := make([]any, len(input.ExecutorIDs))
+		for i, e := range input.ExecutorIDs {
 			vals[i] = e
 		}
 		q.AndWhere(dbx.In("executor_id", vals...))
 	}
-	if len(input.applicationVersion) > 0 {
-		vals := make([]any, len(input.applicationVersion))
-		for i, v := range input.applicationVersion {
+	if len(input.ApplicationVersion) > 0 {
+		vals := make([]any, len(input.ApplicationVersion))
+		for i, v := range input.ApplicationVersion {
 			vals[i] = v
 		}
 		q.AndWhere(dbx.In("application_version", vals...))
 	}
-	if len(input.workflowIDs) > 0 {
-		vals := make([]any, len(input.workflowIDs))
-		for i, id := range input.workflowIDs {
+	if len(input.WorkflowIDs) > 0 {
+		vals := make([]any, len(input.WorkflowIDs))
+		for i, id := range input.WorkflowIDs {
 			vals[i] = id
 		}
 		q.AndWhere(dbx.In("id", vals...))
 	}
-	if input.createdBefore != nil {
-		q.AndWhere(dbx.NewExp("created_at_epoch_ms <= {:before}", dbx.Params{"before": input.createdBefore.UnixMilli()}))
+	if input.CreatedBefore != nil {
+		q.AndWhere(dbx.NewExp("created_at_epoch_ms <= {:before}", dbx.Params{"before": input.CreatedBefore.UnixMilli()}))
 	}
-	if input.createdAfter != nil {
-		q.AndWhere(dbx.NewExp("created_at_epoch_ms >= {:after}", dbx.Params{"after": input.createdAfter.UnixMilli()}))
+	if input.CreatedAfter != nil {
+		q.AndWhere(dbx.NewExp("created_at_epoch_ms >= {:after}", dbx.Params{"after": input.CreatedAfter.UnixMilli()}))
 	}
 
-	if input.sortAscending {
+	if input.SortAscending {
 		q.OrderBy("created_at_epoch_ms ASC")
 	} else {
 		q.OrderBy("created_at_epoch_ms DESC")
 	}
 
-	if input.limit > 0 {
-		q.Limit(int64(input.limit))
+	if input.Limit > 0 {
+		q.Limit(int64(input.Limit))
 	}
 
 	rows, err := q.Build().Rows()
@@ -338,7 +341,7 @@ func (s *sqliteSysDB) listWorkflows(ctx context.Context, input listWorkflowsDBIn
 			&dedupID, &wf.Priority, &partitionKey, &forkedFrom, &parentWfID,
 			&appStatus, &appStatusColor, &tagsStr, &summary,
 		}
-		if input.loadInput {
+		if input.LoadInput {
 			scanArgs = append(scanArgs, &inputStr)
 		}
 
@@ -379,7 +382,7 @@ func (s *sqliteSysDB) listWorkflows(ctx context.Context, input listWorkflowsDBIn
 		if deadlineMs.Valid {
 			wf.Deadline = time.Unix(0, deadlineMs.Int64*int64(time.Millisecond))
 		}
-		if input.loadInput && inputStr.Valid {
+		if input.LoadInput && inputStr.Valid {
 			wf.Input = &inputStr.String
 		}
 		if tagsStr.Valid && tagsStr.String != "" {
@@ -397,7 +400,7 @@ func (s *sqliteSysDB) listWorkflows(ctx context.Context, input listWorkflowsDBIn
 	return workflows, rows.Err()
 }
 
-func (s *sqliteSysDB) updateWorkflowOutcome(ctx context.Context, input updateWorkflowOutcomeDBInput) error {
+func (s *sqliteSysDB) UpdateWorkflowOutcome(ctx context.Context, input UpdateWorkflowOutcomeInput) error {
 	var queueName string
 	err := s.app.DB().NewQuery(`UPDATE pt_workflow_status
 		SET status = {:status}, output = {:output}, error = {:error},
@@ -405,11 +408,11 @@ func (s *sqliteSysDB) updateWorkflowOutcome(ctx context.Context, input updateWor
 		WHERE id = {:id}
 		  AND NOT (status = {:cancelled} AND {:status} IN ({:success}, {:err_status}))
 		RETURNING COALESCE(queue_name, '')`).Bind(dbx.Params{
-		"status":     string(input.status),
-		"output":     derefStr(input.output),
-		"error":      derefStr(input.errorMsg),
+		"status":     string(input.Status),
+		"output":     derefStr(input.Output),
+		"error":      derefStr(input.ErrorMsg),
 		"updated_at": time.Now().UnixMilli(),
-		"id":         input.workflowID,
+		"id":         input.WorkflowID,
 		"cancelled":  string(StatusCancelled),
 		"success":    string(StatusSuccess),
 		"err_status": string(StatusError),
@@ -422,7 +425,7 @@ func (s *sqliteSysDB) updateWorkflowOutcome(ctx context.Context, input updateWor
 		}
 		return fmt.Errorf("failed to update workflow status: %w", err)
 	}
-	s.eventBus.Notify("workflow::" + input.workflowID)
+	s.eventBus.Notify("workflow::" + input.WorkflowID)
 	// Wake the queue runner so it re-evaluates concurrency/rate limits and can
 	// dequeue more work that was held back while this slot was occupied.
 	if queueName != "" {
@@ -431,7 +434,7 @@ func (s *sqliteSysDB) updateWorkflowOutcome(ctx context.Context, input updateWor
 	return nil
 }
 
-func (s *sqliteSysDB) awaitWorkflowResult(ctx context.Context, workflowID string, _ time.Duration) (*string, error) {
+func (s *sqliteSysDB) AwaitWorkflowResult(ctx context.Context, workflowID string, _ time.Duration) (*string, error) {
 	key := "workflow::" + workflowID
 	ch := s.eventBus.Wait(key)
 	defer s.eventBus.Remove(key, ch)
@@ -477,9 +480,9 @@ func (s *sqliteSysDB) awaitWorkflowResult(ctx context.Context, workflowID string
 			}
 			return output, errors.New(errorStr.String)
 		case StatusCancelled:
-			return output, newErrAwaitCancelled(workflowID)
+			return output, NewErrAwaitCancelled(workflowID)
 		case StatusMaxRecoveryAttemptsExceeded:
-			return output, newErrDeadLetter(workflowID, attempts-2)
+			return output, NewErrDeadLetter(workflowID, attempts-2)
 		default:
 			select {
 			case <-ch:
@@ -491,12 +494,12 @@ func (s *sqliteSysDB) awaitWorkflowResult(ctx context.Context, workflowID string
 	}
 }
 
-func (s *sqliteSysDB) cancelWorkflow(ctx context.Context, input cancelWorkflowDBInput) (bool, error) {
+func (s *sqliteSysDB) CancelWorkflow(ctx context.Context, input CancelWorkflowInput) (bool, error) {
 	// Read queue_name before clearing it so we can wake the queue runner if the
 	// cancellation frees a concurrency/rate slot.
 	var priorQueueName string
 	_ = s.app.DB().NewQuery(`SELECT COALESCE(queue_name, '') FROM pt_workflow_status WHERE id = {:id}`).
-		Bind(dbx.Params{"id": input.workflowID}).Row(&priorQueueName)
+		Bind(dbx.Params{"id": input.WorkflowID}).Row(&priorQueueName)
 
 	result, err := s.app.DB().NewQuery(`UPDATE pt_workflow_status
 		SET status = {:status}, updated_at_epoch_ms = {:updated_at},
@@ -505,7 +508,7 @@ func (s *sqliteSysDB) cancelWorkflow(ctx context.Context, input cancelWorkflowDB
 		  AND status NOT IN ({:success}, {:error}, {:cancelled})`).Bind(dbx.Params{
 		"status":     string(StatusCancelled),
 		"updated_at": time.Now().UnixMilli(),
-		"id":         input.workflowID,
+		"id":         input.WorkflowID,
 		"success":    string(StatusSuccess),
 		"error":      string(StatusError),
 		"cancelled":  string(StatusCancelled),
@@ -517,19 +520,19 @@ func (s *sqliteSysDB) cancelWorkflow(ctx context.Context, input cancelWorkflowDB
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
 		// Either doesn't exist or already in a terminal state. Both are fine.
-		if err := s.workflowExists(input.workflowID); err != nil {
+		if err := s.workflowExists(input.WorkflowID); err != nil {
 			return false, err
 		}
 		return false, nil
 	}
-	s.eventBus.Notify("workflow::" + input.workflowID)
+	s.eventBus.Notify("workflow::" + input.WorkflowID)
 	if priorQueueName != "" {
 		s.eventBus.Notify("queue::" + priorQueueName)
 	}
 	return true, nil
 }
 
-func (s *sqliteSysDB) resumeWorkflow(ctx context.Context, input resumeWorkflowDBInput) error {
+func (s *sqliteSysDB) ResumeWorkflow(ctx context.Context, input ResumeWorkflowInput) error {
 	result, err := s.app.DB().NewQuery(`UPDATE pt_workflow_status
 		SET status = {:status}, queue_name = {:queue}, recovery_attempts = 0,
 		    workflow_deadline_epoch_ms = 0, deduplication_id = '',
@@ -539,7 +542,7 @@ func (s *sqliteSysDB) resumeWorkflow(ctx context.Context, input resumeWorkflowDB
 		"status":     string(StatusEnqueued),
 		"queue":      ptInternalQueueName,
 		"updated_at": time.Now().UnixMilli(),
-		"id":         input.workflowID,
+		"id":         input.WorkflowID,
 		"success":    string(StatusSuccess),
 		"error":      string(StatusError),
 	}).Execute()
@@ -552,31 +555,31 @@ func (s *sqliteSysDB) resumeWorkflow(ctx context.Context, input resumeWorkflowDB
 		s.eventBus.Notify("queue::" + ptInternalQueueName)
 	}
 	if rowsAffected == 0 {
-		if err := s.workflowExists(input.workflowID); err != nil {
+		if err := s.workflowExists(input.WorkflowID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *sqliteSysDB) forkWorkflow(ctx context.Context, input forkWorkflowDBInput) (string, error) {
-	newID := input.newWorkflowID
+func (s *sqliteSysDB) ForkWorkflow(ctx context.Context, input ForkWorkflowInput) (string, error) {
+	newID := input.NewWorkflowID
 	if newID == "" {
 		newID = core.GenerateDefaultRandomId()
 	}
-	if input.startStepID < 0 {
-		return "", fmt.Errorf("startStepID must be >= 0, got %d", input.startStepID)
+	if input.StartStepID < 0 {
+		return "", fmt.Errorf("startStepID must be >= 0, got %d", input.StartStepID)
 	}
 
-	wfs, err := s.listWorkflows(ctx, listWorkflowsDBInput{
-		workflowIDs: []string{input.originalWorkflowID},
-		loadInput:   true,
+	wfs, err := s.ListWorkflows(ctx, ListWorkflowsInput{
+		WorkflowIDs: []string{input.OriginalWorkflowID},
+		LoadInput:   true,
 	})
 	if err != nil {
 		return "", err
 	}
 	if len(wfs) == 0 {
-		return "", newErrWorkflowNotFound(input.originalWorkflowID)
+		return "", NewErrWorkflowNotFound(input.OriginalWorkflowID)
 	}
 	orig := wfs[0]
 
@@ -598,24 +601,24 @@ func (s *sqliteSysDB) forkWorkflow(ctx context.Context, input forkWorkflowDBInpu
 			"app_ver":     orig.ApplicationVersion,
 			"app_id":      orig.ApplicationID,
 			"queue":       ptInternalQueueName,
-			"inputs":      input.input,
+			"inputs":      input.Input,
 			"created_at":  now,
 			"updated_at":  now,
-			"forked_from": input.originalWorkflowID,
+			"forked_from": input.OriginalWorkflowID,
 		}).Execute()
 		if txErr != nil {
 			return fmt.Errorf("failed to insert forked workflow: %w", txErr)
 		}
 
-		if input.startStepID > 0 {
+		if input.StartStepID > 0 {
 			_, txErr = txApp.DB().NewQuery(`INSERT INTO pt_operation_outputs
 				(id, workflow_id, function_id, output, error, function_name, child_workflow_id, started_at_epoch_ms, ended_at_epoch_ms)
 				SELECT {:new_uuid} || '_' || function_id, workflow_id, function_id, output, error, function_name, child_workflow_id, started_at_epoch_ms, ended_at_epoch_ms
 				FROM pt_operation_outputs
 				WHERE workflow_id = {:orig_id} AND function_id < {:start_step}`).Bind(dbx.Params{
 				"new_uuid":   newID,
-				"orig_id":    input.originalWorkflowID,
-				"start_step": input.startStepID,
+				"orig_id":    input.OriginalWorkflowID,
+				"start_step": input.StartStepID,
 			}).Execute()
 			if txErr != nil {
 				return fmt.Errorf("failed to copy operation outputs: %w", txErr)
@@ -628,8 +631,8 @@ func (s *sqliteSysDB) forkWorkflow(ctx context.Context, input forkWorkflowDBInpu
 				WHERE workflow_id = {:orig_id} AND function_id < {:start_step}`).Bind(dbx.Params{
 				"new_uuid":   newID,
 				"new_id":     newID,
-				"orig_id":    input.originalWorkflowID,
-				"start_step": input.startStepID,
+				"orig_id":    input.OriginalWorkflowID,
+				"start_step": input.StartStepID,
 			}).Execute()
 			if txErr != nil {
 				return fmt.Errorf("failed to copy workflow events history: %w", txErr)
@@ -646,8 +649,8 @@ func (s *sqliteSysDB) forkWorkflow(ctx context.Context, input forkWorkflowDBInpu
 				  )`).Bind(dbx.Params{
 				"new_uuid":   newID,
 				"new_id":     newID,
-				"orig_id":    input.originalWorkflowID,
-				"start_step": input.startStepID,
+				"orig_id":    input.OriginalWorkflowID,
+				"start_step": input.StartStepID,
 			}).Execute()
 			if txErr != nil {
 				return fmt.Errorf("failed to copy latest workflow events: %w", txErr)
@@ -665,7 +668,7 @@ func (s *sqliteSysDB) forkWorkflow(ctx context.Context, input forkWorkflowDBInpu
 	return newID, nil
 }
 
-func (s *sqliteSysDB) recordOperationStart(ctx context.Context, input recordOperationStartDBInput) error {
+func (s *sqliteSysDB) RecordOperationStart(ctx context.Context, input RecordOperationStartInput) error {
 	// ON CONFLICT path: a row already exists for this (workflow, function), the
 	// previous run crashed mid-step or this is a recovery retry. Clear the
 	// prior partial state so checkOperationExecution returns (nil, nil) and
@@ -679,11 +682,11 @@ func (s *sqliteSysDB) recordOperationStart(ctx context.Context, input recordOper
 			error = '',
 			started_at_epoch_ms = excluded.started_at_epoch_ms,
 			ended_at_epoch_ms = 0`).Bind(dbx.Params{
-		"id":         fmt.Sprintf("%s_%d", input.workflowUUID, input.functionID),
-		"wf_id":      input.workflowUUID,
-		"func_id":    input.functionID,
-		"fn_name":    input.functionName,
-		"started_at": input.startedAt,
+		"id":         fmt.Sprintf("%s_%d", input.WorkflowUUID, input.FunctionID),
+		"wf_id":      input.WorkflowUUID,
+		"func_id":    input.FunctionID,
+		"fn_name":    input.FunctionName,
+		"started_at": input.StartedAt,
 	}).Execute()
 	if err != nil {
 		return fmt.Errorf("failed to record step start: %w", err)
@@ -691,7 +694,7 @@ func (s *sqliteSysDB) recordOperationStart(ctx context.Context, input recordOper
 	return nil
 }
 
-func (s *sqliteSysDB) recordOperationResult(ctx context.Context, input recordOperationResultDBInput) error {
+func (s *sqliteSysDB) RecordOperationResult(ctx context.Context, input RecordOperationResultInput) error {
 	_, err := s.app.DB().NewQuery(`UPDATE pt_operation_outputs SET
 			output = {:output},
 			error = {:error},
@@ -699,13 +702,13 @@ func (s *sqliteSysDB) recordOperationResult(ctx context.Context, input recordOpe
 			started_at_epoch_ms = {:started_at},
 			ended_at_epoch_ms = {:ended_at}
 		WHERE workflow_id = {:wf_id} AND function_id = {:func_id}`).Bind(dbx.Params{
-		"output":     derefStr(input.output),
-		"error":      derefStr(input.errorMsg),
-		"fn_name":    input.functionName,
-		"started_at": input.startedAt,
-		"ended_at":   input.endedAt,
-		"wf_id":      input.workflowUUID,
-		"func_id":    input.functionID,
+		"output":     derefStr(input.Output),
+		"error":      derefStr(input.ErrorMsg),
+		"fn_name":    input.FunctionName,
+		"started_at": input.StartedAt,
+		"ended_at":   input.EndedAt,
+		"wf_id":      input.WorkflowUUID,
+		"func_id":    input.FunctionID,
 	}).Execute()
 	if err != nil {
 		return fmt.Errorf("failed to record step result: %w", err)
@@ -713,9 +716,9 @@ func (s *sqliteSysDB) recordOperationResult(ctx context.Context, input recordOpe
 	return nil
 }
 
-// recordOperationEnd moves a finished step's end time later, used by Sleep so
+// RecordOperationEnd moves a finished step's end time later, used by Sleep so
 // the step spans the whole sleep. A wake-up time in the past is ignored.
-func (s *sqliteSysDB) recordOperationEnd(ctx context.Context, workflowUUID string, functionID int, endedAt int64) error {
+func (s *sqliteSysDB) RecordOperationEnd(ctx context.Context, workflowUUID string, functionID int, endedAt int64) error {
 	_, err := s.app.DB().NewQuery(`UPDATE pt_operation_outputs SET ended_at_epoch_ms = MAX(ended_at_epoch_ms, {:ended_at})
 		WHERE workflow_id = {:wf_id} AND function_id = {:func_id} AND ended_at_epoch_ms != 0`).Bind(dbx.Params{
 		"ended_at": endedAt,
@@ -728,10 +731,10 @@ func (s *sqliteSysDB) recordOperationEnd(ctx context.Context, workflowUUID strin
 	return nil
 }
 
-// releaseRecoveryAttempt undoes the attempt counted for a run that shutdown
+// ReleaseRecoveryAttempt undoes the attempt counted for a run that shutdown
 // interrupted, so restarts don't push a waiting workflow toward the dead
 // letter queue.
-func (s *sqliteSysDB) releaseRecoveryAttempt(ctx context.Context, workflowUUID string) error {
+func (s *sqliteSysDB) ReleaseRecoveryAttempt(ctx context.Context, workflowUUID string) error {
 	_, err := s.app.DB().NewQuery(`UPDATE pt_workflow_status
 		SET recovery_attempts = MAX(recovery_attempts - 1, 0)
 		WHERE id = {:id} AND status = {:pending}`).Bind(dbx.Params{
@@ -744,22 +747,22 @@ func (s *sqliteSysDB) releaseRecoveryAttempt(ctx context.Context, workflowUUID s
 	return nil
 }
 
-func (s *sqliteSysDB) checkOperationExecution(ctx context.Context, input checkOperationExecutionDBInput) (*recordedResult, error) {
+func (s *sqliteSysDB) CheckOperationExecution(ctx context.Context, input CheckOperationExecutionInput) (*RecordedResult, error) {
 	// Check workflow status first
 	var workflowStatus StatusType
 	err := s.app.DB().Select("status").
 		From("pt_workflow_status").
-		Where(dbx.HashExp{"id": input.workflowUUID}).
+		Where(dbx.HashExp{"id": input.WorkflowUUID}).
 		Row(&workflowStatus)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, newErrWorkflowNotFound(input.workflowUUID)
+			return nil, NewErrWorkflowNotFound(input.WorkflowUUID)
 		}
 		return nil, fmt.Errorf("failed to get workflow status: %w", err)
 	}
 
 	if workflowStatus == StatusCancelled {
-		return nil, newErrCancelled(input.workflowUUID)
+		return nil, NewErrCancelled(input.WorkflowUUID)
 	}
 
 	// Check operation outputs, only completed rows (ended_at_epoch_ms != 0) are
@@ -769,7 +772,7 @@ func (s *sqliteSysDB) checkOperationExecution(ctx context.Context, input checkOp
 	var endedAt sql.NullInt64
 	err = s.app.DB().Select("output", "error", "function_name", "ended_at_epoch_ms").
 		From("pt_operation_outputs").
-		Where(dbx.HashExp{"workflow_id": input.workflowUUID, "function_id": input.functionID}).
+		Where(dbx.HashExp{"workflow_id": input.WorkflowUUID, "function_id": input.FunctionID}).
 		Row(&outputString, &errorStr, &functionName, &endedAt)
 
 	if err != nil {
@@ -783,23 +786,23 @@ func (s *sqliteSysDB) checkOperationExecution(ctx context.Context, input checkOp
 		return nil, nil
 	}
 
-	result := &recordedResult{}
+	result := &RecordedResult{}
 	if outputString.Valid {
-		result.output = &outputString.String
+		result.Output = &outputString.String
 	}
 	if errorStr.Valid && errorStr.String != "" {
-		result.errorMsg = &errorStr.String
+		result.ErrorMsg = &errorStr.String
 	}
 	if functionName.Valid {
-		result.functionName = &functionName.String
+		result.FunctionName = &functionName.String
 	}
 	return result, nil
 }
 
-func (s *sqliteSysDB) getWorkflowSteps(ctx context.Context, input getWorkflowStepsInput) ([]stepInfo, error) {
+func (s *sqliteSysDB) GetWorkflowSteps(ctx context.Context, input GetWorkflowStepsInput) ([]StepRecord, error) {
 	rows, err := s.app.DB().Select("function_id", "function_name", "output", "error", "started_at_epoch_ms", "ended_at_epoch_ms").
 		From("pt_operation_outputs").
-		Where(dbx.HashExp{"workflow_id": input.workflowID}).
+		Where(dbx.HashExp{"workflow_id": input.WorkflowID}).
 		OrderBy("function_id ASC").
 		Rows()
 	if err != nil {
@@ -807,30 +810,30 @@ func (s *sqliteSysDB) getWorkflowSteps(ctx context.Context, input getWorkflowSte
 	}
 	defer func() { _ = rows.Close() }()
 
-	var steps []stepInfo
+	var steps []StepRecord
 	for rows.Next() {
-		var step stepInfo
+		var step StepRecord
 		var funcName, output, errStr sql.NullString
 		var startedAt, endedAt sql.NullInt64
 
-		if err := rows.Scan(&step.functionID, &funcName, &output, &errStr, &startedAt, &endedAt); err != nil {
+		if err := rows.Scan(&step.FunctionID, &funcName, &output, &errStr, &startedAt, &endedAt); err != nil {
 			return nil, fmt.Errorf("failed to scan step row: %w", err)
 		}
 
 		if funcName.Valid {
-			step.functionName = funcName.String
+			step.FunctionName = funcName.String
 		}
 		if output.Valid {
-			step.output = &output.String
+			step.Output = &output.String
 		}
 		if errStr.Valid {
-			step.errorMsg = &errStr.String
+			step.ErrorMsg = &errStr.String
 		}
 		if startedAt.Valid {
-			step.startedAt = &startedAt.Int64
+			step.StartedAt = &startedAt.Int64
 		}
 		if endedAt.Valid {
-			step.endedAt = &endedAt.Int64
+			step.EndedAt = &endedAt.Int64
 		}
 
 		steps = append(steps, step)
@@ -839,27 +842,27 @@ func (s *sqliteSysDB) getWorkflowSteps(ctx context.Context, input getWorkflowSte
 	return steps, rows.Err()
 }
 
-func (s *sqliteSysDB) recordChildWorkflow(ctx context.Context, input recordChildWorkflowDBInput) error {
+func (s *sqliteSysDB) RecordChildWorkflow(ctx context.Context, input RecordChildWorkflowInput) error {
 	_, err := s.app.DB().Insert("pt_operation_outputs", dbx.Params{
-		"id":                fmt.Sprintf("%s_%d", input.workflowUUID, input.functionID),
-		"workflow_id":       input.workflowUUID,
-		"function_id":       input.functionID,
+		"id":                fmt.Sprintf("%s_%d", input.WorkflowUUID, input.FunctionID),
+		"workflow_id":       input.WorkflowUUID,
+		"function_id":       input.FunctionID,
 		"function_name":     "childWorkflow",
-		"child_workflow_id": input.childWorkflowID,
+		"child_workflow_id": input.ChildWorkflowID,
 		"output":            "",
 		"error":             "",
 	}).Execute()
 
 	if err != nil {
 		if isSQLiteUniqueViolation(err) {
-			return fmt.Errorf("child workflow %s already registered for parent %s (step %d)", input.childWorkflowID, input.workflowUUID, input.functionID)
+			return fmt.Errorf("child workflow %s already registered for parent %s (step %d)", input.ChildWorkflowID, input.WorkflowUUID, input.FunctionID)
 		}
 		return fmt.Errorf("failed to record child workflow: %w", err)
 	}
 	return nil
 }
 
-func (s *sqliteSysDB) checkChildWorkflow(ctx context.Context, workflowUUID string, functionID int) (*string, error) {
+func (s *sqliteSysDB) CheckChildWorkflow(ctx context.Context, workflowUUID string, functionID int) (*string, error) {
 	var childID sql.NullString
 	err := s.app.DB().Select("child_workflow_id").
 		From("pt_operation_outputs").
@@ -879,16 +882,16 @@ func (s *sqliteSysDB) checkChildWorkflow(ctx context.Context, workflowUUID strin
 	return nil, nil
 }
 
-func (s *sqliteSysDB) recordChildGetResult(ctx context.Context, input recordChildGetResultDBInput) error {
+func (s *sqliteSysDB) RecordChildGetResult(ctx context.Context, input RecordChildGetResultInput) error {
 	_, err := s.app.DB().NewQuery(`INSERT INTO pt_operation_outputs
 		(id, workflow_id, function_id, function_name, output, error, child_workflow_id)
 		VALUES ({:id}, {:wf_id}, {:func_id}, 'pt.getResult', {:output}, {:error}, {:child_id})
 		ON CONFLICT DO NOTHING`).Bind(dbx.Params{
-		"id":       fmt.Sprintf("%s_%d", input.workflowUUID, input.functionID),
-		"wf_id":    input.workflowUUID,
-		"func_id":  input.functionID,
-		"output":   derefStr(input.output),
-		"error":    derefStr(input.errorMsg),
+		"id":       fmt.Sprintf("%s_%d", input.WorkflowUUID, input.FunctionID),
+		"wf_id":    input.WorkflowUUID,
+		"func_id":  input.FunctionID,
+		"output":   derefStr(input.Output),
+		"error":    derefStr(input.ErrorMsg),
 		"child_id": "",
 	}).Execute()
 
@@ -898,7 +901,7 @@ func (s *sqliteSysDB) recordChildGetResult(ctx context.Context, input recordChil
 	return nil
 }
 
-func (s *sqliteSysDB) send(ctx context.Context, input sendInput) error {
+func (s *sqliteSysDB) Send(ctx context.Context, input SendInput) error {
 	// When called as a workflow step, derive a deterministic row id from
 	// (producer_workflow, producer_step) so step replay after crash does not
 	// re-insert the message. ON CONFLICT DO NOTHING makes the insert idempotent.
@@ -936,18 +939,18 @@ func (s *sqliteSysDB) send(ctx context.Context, input sendInput) error {
 	return nil
 }
 
-// recv consumes the oldest message for the workflow and topic, waiting up to
+// Recv consumes the oldest message for the workflow and topic, waiting up to
 // the timeout for one to arrive. The wait is checkpointed as step
-// input.functionID: the step's start time is kept across recoveries so the
+// input.FunctionID: the step's start time is kept across recoveries so the
 // timeout is durable, and the consumed message is recorded in the same
 // transaction that consumes it so a recovered workflow replays it.
-func (s *sqliteSysDB) recv(ctx context.Context, input recvInput) (*string, error) {
+func (s *sqliteSysDB) Recv(ctx context.Context, input RecvInput) (*string, error) {
 	deadline, err := s.recvDeadline(input)
 	if err != nil {
 		return nil, err
 	}
 
-	payload := fmt.Sprintf("%s::%s", input.workflowUUID, input.topic)
+	payload := fmt.Sprintf("%s::%s", input.WorkflowUUID, input.Topic)
 	ch := s.eventBus.Wait(payload)
 	defer s.eventBus.Remove(payload, ch)
 
@@ -989,7 +992,7 @@ func (s *sqliteSysDB) recv(ctx context.Context, input recvInput) (*string, error
 
 // recvDeadline records the start of the recv step once and returns the
 // deadline measured from it, so a recovered wait only waits the time left.
-func (s *sqliteSysDB) recvDeadline(input recvInput) (time.Time, error) {
+func (s *sqliteSysDB) recvDeadline(input RecvInput) (time.Time, error) {
 	// Keep the start of an interrupted recv, but not that of an unfinished
 	// row some other step left at this ID.
 	_, err := s.app.DB().NewQuery(`INSERT INTO pt_operation_outputs
@@ -1001,9 +1004,9 @@ func (s *sqliteSysDB) recvDeadline(input recvInput) (time.Time, error) {
 				ELSE excluded.started_at_epoch_ms
 			END,
 			function_name = 'pt.recv'`).Bind(dbx.Params{
-		"id":         fmt.Sprintf("%s_%d", input.workflowUUID, input.functionID),
-		"wf_id":      input.workflowUUID,
-		"func_id":    input.functionID,
+		"id":         fmt.Sprintf("%s_%d", input.WorkflowUUID, input.FunctionID),
+		"wf_id":      input.WorkflowUUID,
+		"func_id":    input.FunctionID,
 		"started_at": time.Now().UnixMilli(),
 	}).Execute()
 	if err != nil {
@@ -1013,18 +1016,18 @@ func (s *sqliteSysDB) recvDeadline(input recvInput) (time.Time, error) {
 	var startedAt int64
 	err = s.app.DB().Select("started_at_epoch_ms").
 		From("pt_operation_outputs").
-		Where(dbx.HashExp{"workflow_id": input.workflowUUID, "function_id": input.functionID}).
+		Where(dbx.HashExp{"workflow_id": input.WorkflowUUID, "function_id": input.FunctionID}).
 		Row(&startedAt)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("failed to read recv start: %w", err)
 	}
-	return time.UnixMilli(startedAt).Add(input.timeout), nil
+	return time.UnixMilli(startedAt).Add(input.Timeout), nil
 }
 
 // consumeMessage marks the oldest unconsumed message as consumed and records
 // it as the recv step's output in one transaction. Returns nil if there is no
 // message. A NULL message is returned as JSON null.
-func (s *sqliteSysDB) consumeMessage(input recvInput) (*string, error) {
+func (s *sqliteSysDB) consumeMessage(input RecvInput) (*string, error) {
 	var result *string
 	err := s.app.RunInTransaction(func(txApp core.App) error {
 		var message sql.NullString
@@ -1039,8 +1042,8 @@ func (s *sqliteSysDB) consumeMessage(input recvInput) (*string, error) {
 			UPDATE pt_notifications SET consumed = TRUE
 			WHERE id = (SELECT id FROM oldest)
 			RETURNING message`).Bind(dbx.Params{
-			"dest":  input.workflowUUID,
-			"topic": input.topic,
+			"dest":  input.WorkflowUUID,
+			"topic": input.Topic,
 		}).Row(&message)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -1061,27 +1064,27 @@ func (s *sqliteSysDB) consumeMessage(input recvInput) (*string, error) {
 	return result, nil
 }
 
-func (s *sqliteSysDB) recordRecvTimeout(input recvInput) error {
+func (s *sqliteSysDB) recordRecvTimeout(input RecvInput) error {
 	if err := recordRecvResult(s.app, input, ""); err != nil {
 		return fmt.Errorf("failed to record recv timeout: %w", err)
 	}
 	return nil
 }
 
-func recordRecvResult(app core.App, input recvInput, output string) error {
+func recordRecvResult(app core.App, input RecvInput, output string) error {
 	_, err := app.DB().NewQuery(`UPDATE pt_operation_outputs SET
 			output = {:output},
 			ended_at_epoch_ms = {:ended_at}
 		WHERE workflow_id = {:wf_id} AND function_id = {:func_id}`).Bind(dbx.Params{
 		"output":   output,
 		"ended_at": time.Now().UnixMilli(),
-		"wf_id":    input.workflowUUID,
-		"func_id":  input.functionID,
+		"wf_id":    input.WorkflowUUID,
+		"func_id":  input.FunctionID,
 	}).Execute()
 	return err
 }
 
-func (s *sqliteSysDB) setEvent(ctx context.Context, input setValueInput) error {
+func (s *sqliteSysDB) SetEvent(ctx context.Context, input SetEventInput) error {
 	_, err := s.app.DB().NewQuery(`INSERT INTO pt_workflow_events (id, workflow_id, key, value)
 		VALUES ({:id}, {:wf_id}, {:key}, {:value})
 		ON CONFLICT (workflow_id, key)
@@ -1103,11 +1106,11 @@ func (s *sqliteSysDB) setEvent(ctx context.Context, input setValueInput) error {
 	return nil
 }
 
-func (s *sqliteSysDB) getEvent(ctx context.Context, input getEventInput) (*string, error) {
+func (s *sqliteSysDB) GetEvent(ctx context.Context, input GetEventInput) (*string, error) {
 	var value sql.NullString
 	err := s.app.DB().Select("value").
 		From("pt_workflow_events").
-		Where(dbx.HashExp{"workflow_id": input.targetWorkflowUUID, "key": input.key}).
+		Where(dbx.HashExp{"workflow_id": input.TargetWorkflowUUID, "key": input.Key}).
 		Row(&value)
 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1119,15 +1122,15 @@ func (s *sqliteSysDB) getEvent(ctx context.Context, input getEventInput) (*strin
 	}
 
 	// Event not found, wait with event bus
-	if input.timeout <= 0 {
+	if input.Timeout <= 0 {
 		return nil, nil
 	}
 
-	payload := fmt.Sprintf("%s::%s", input.targetWorkflowUUID, input.key)
+	payload := fmt.Sprintf("%s::%s", input.TargetWorkflowUUID, input.Key)
 	ch := s.eventBus.Wait(payload)
 	defer s.eventBus.Remove(payload, ch)
 
-	timer := time.NewTimer(input.timeout)
+	timer := time.NewTimer(input.Timeout)
 	defer timer.Stop()
 
 	for {
@@ -1137,7 +1140,7 @@ func (s *sqliteSysDB) getEvent(ctx context.Context, input getEventInput) (*strin
 
 			err = s.app.DB().Select("value").
 				From("pt_workflow_events").
-				Where(dbx.HashExp{"workflow_id": input.targetWorkflowUUID, "key": input.key}).
+				Where(dbx.HashExp{"workflow_id": input.TargetWorkflowUUID, "key": input.Key}).
 				Row(&value)
 
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1156,34 +1159,34 @@ func (s *sqliteSysDB) getEvent(ctx context.Context, input getEventInput) (*strin
 	}
 }
 
-func (s *sqliteSysDB) dequeueWorkflows(ctx context.Context, input dequeueWorkflowsInput) ([]dequeuedWorkflow, error) {
-	limit := input.limit
+func (s *sqliteSysDB) DequeueWorkflows(ctx context.Context, input DequeueWorkflowsInput) ([]DequeuedWorkflow, error) {
+	limit := input.Limit
 	if limit <= 0 {
 		limit = defaultMaxTasksPerIteration
 	}
 
-	hasWorker := input.workerConcurrency != nil && *input.workerConcurrency > 0
-	hasGlobal := input.globalConcurrency != nil && *input.globalConcurrency > 0
-	hasRate := input.rateLimit != nil && input.rateLimit.Limit > 0 && input.rateLimit.Period > 0
+	hasWorker := input.WorkerConcurrency != nil && *input.WorkerConcurrency > 0
+	hasGlobal := input.GlobalConcurrency != nil && *input.GlobalConcurrency > 0
+	hasRate := input.RateLimit != nil && input.RateLimit.Limit > 0 && input.RateLimit.Period > 0
 
 	params := dbx.Params{
 		"pending":    string(StatusPending),
 		"enqueued":   string(StatusEnqueued),
-		"executor":   input.executorID,
-		"app_ver":    input.appVersion,
+		"executor":   input.ExecutorID,
+		"app_ver":    input.AppVersion,
 		"updated_at": time.Now().UnixMilli(),
 		"base_limit": limit,
 	}
 
 	// Build partition filter used by both counts and candidates
 	partFilter := ""
-	if input.partitioned && input.partitionKey != "" {
+	if input.Partitioned && input.PartitionKey != "" {
 		partFilter = " AND queue_partition_key = {:part_key}"
-		params["part_key"] = input.partitionKey
+		params["part_key"] = input.PartitionKey
 	}
 
 	orderBy := "created_at_epoch_ms ASC"
-	if input.priorityEnabled {
+	if input.PriorityEnabled {
 		orderBy = "priority ASC, " + orderBy
 	}
 
@@ -1191,11 +1194,11 @@ func (s *sqliteSysDB) dequeueWorkflows(ctx context.Context, input dequeueWorkflo
 		// No concurrency/rate constraints, use query builder for a simple dequeue
 		sub := s.app.DB().Select("id").
 			From("pt_workflow_status").
-			Where(dbx.HashExp{"queue_name": input.queueName, "status": string(StatusEnqueued)})
-		if input.partitioned && input.partitionKey != "" {
-			sub.AndWhere(dbx.HashExp{"queue_partition_key": input.partitionKey})
+			Where(dbx.HashExp{"queue_name": input.QueueName, "status": string(StatusEnqueued)})
+		if input.Partitioned && input.PartitionKey != "" {
+			sub.AndWhere(dbx.HashExp{"queue_partition_key": input.PartitionKey})
 		}
-		if input.priorityEnabled {
+		if input.PriorityEnabled {
 			sub.OrderBy("priority ASC", "created_at_epoch_ms ASC")
 		} else {
 			sub.OrderBy("created_at_epoch_ms ASC")
@@ -1221,10 +1224,10 @@ func (s *sqliteSysDB) dequeueWorkflows(ctx context.Context, input dequeueWorkflo
 
 	var rateCutoff int64
 	if hasRate {
-		rateCutoff = time.Now().Add(-input.rateLimit.Period).UnixMilli()
+		rateCutoff = time.Now().Add(-input.RateLimit.Period).UnixMilli()
 	}
 	params["rate_cutoff"] = rateCutoff
-	params["queue_name"] = input.queueName
+	params["queue_name"] = input.QueueName
 
 	// CTE 1: counts, single scan of the queue to compute all constraint counts
 	countsCTE := fmt.Sprintf(`counts AS (
@@ -1239,15 +1242,15 @@ func (s *sqliteSysDB) dequeueWorkflows(ctx context.Context, input dequeueWorkflo
 	// CTE 2: effective_limit, MIN of base limit and each configured constraint
 	limitParts := []string{"SELECT {:base_limit} AS lim"}
 	if hasWorker {
-		params["worker_conc"] = *input.workerConcurrency
+		params["worker_conc"] = *input.WorkerConcurrency
 		limitParts = append(limitParts, "SELECT {:worker_conc} - worker_running FROM counts")
 	}
 	if hasGlobal {
-		params["global_conc"] = *input.globalConcurrency
+		params["global_conc"] = *input.GlobalConcurrency
 		limitParts = append(limitParts, "SELECT {:global_conc} - global_running FROM counts")
 	}
 	if hasRate {
-		params["rate_max"] = input.rateLimit.Limit
+		params["rate_max"] = input.RateLimit.Limit
 		limitParts = append(limitParts, "SELECT {:rate_max} - recent_count FROM counts")
 	}
 	effectiveLimitCTE := fmt.Sprintf(
@@ -1275,29 +1278,29 @@ func (s *sqliteSysDB) dequeueWorkflows(ctx context.Context, input dequeueWorkflo
 	return s.scanDequeuedWorkflows(s.app.DB().NewQuery(query).Bind(params))
 }
 
-func (s *sqliteSysDB) scanDequeuedWorkflows(q *dbx.Query) ([]dequeuedWorkflow, error) {
+func (s *sqliteSysDB) scanDequeuedWorkflows(q *dbx.Query) ([]DequeuedWorkflow, error) {
 	rows, err := q.Rows()
 	if err != nil {
 		return nil, fmt.Errorf("failed to dequeue workflows: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var workflows []dequeuedWorkflow
+	var workflows []DequeuedWorkflow
 	for rows.Next() {
-		var wf dequeuedWorkflow
+		var wf DequeuedWorkflow
 		var inputStr sql.NullString
-		if err := rows.Scan(&wf.workflowID, &wf.queueName, &wf.name, &inputStr); err != nil {
+		if err := rows.Scan(&wf.WorkflowID, &wf.QueueName, &wf.Name, &inputStr); err != nil {
 			return nil, fmt.Errorf("failed to scan dequeued workflow: %w", err)
 		}
 		if inputStr.Valid {
-			wf.input = &inputStr.String
+			wf.Input = &inputStr.String
 		}
 		workflows = append(workflows, wf)
 	}
 	return workflows, nil
 }
 
-func (s *sqliteSysDB) clearQueueAssignment(ctx context.Context, workflowID string) (bool, error) {
+func (s *sqliteSysDB) ClearQueueAssignment(ctx context.Context, workflowID string) (bool, error) {
 	var changed bool
 	err := s.app.RunInTransaction(func(txApp core.App) error {
 		record, err := txApp.FindRecordById(collectionStatus, workflowID)
@@ -1326,7 +1329,7 @@ func (s *sqliteSysDB) clearQueueAssignment(ctx context.Context, workflowID strin
 	return changed, nil
 }
 
-func (s *sqliteSysDB) getQueuePartitions(ctx context.Context, queueName string) ([]string, error) {
+func (s *sqliteSysDB) GetQueuePartitions(ctx context.Context, queueName string) ([]string, error) {
 	rows, err := s.app.DB().Select("queue_partition_key").
 		Distinct(true).
 		From("pt_workflow_status").
@@ -1352,22 +1355,22 @@ func (s *sqliteSysDB) getQueuePartitions(ctx context.Context, queueName string) 
 	return partitions, rows.Err()
 }
 
-func (s *sqliteSysDB) waitForEnqueue(ctx context.Context, queueName string) chan struct{} {
+func (s *sqliteSysDB) WaitForEnqueue(ctx context.Context, queueName string) chan struct{} {
 	return s.eventBus.Wait("queue::" + queueName)
 }
 
-func (s *sqliteSysDB) stopWaitForEnqueue(queueName string, ch chan struct{}) {
+func (s *sqliteSysDB) StopWaitForEnqueue(queueName string, ch chan struct{}) {
 	s.eventBus.Remove("queue::"+queueName, ch)
 }
 
-func (s *sqliteSysDB) updateAppStatus(ctx context.Context, input updateAppStatusDBInput) error {
-	record, err := s.app.FindRecordById(collectionStatus, input.workflowID)
+func (s *sqliteSysDB) UpdateAppStatus(ctx context.Context, input UpdateAppStatusInput) error {
+	record, err := s.app.FindRecordById(collectionStatus, input.WorkflowID)
 	if err != nil {
 		return fmt.Errorf("failed to find workflow status record: %w", err)
 	}
 
-	record.Set("app_status", input.appStatus)
-	record.Set("app_status_color", input.appStatusColor)
+	record.Set("app_status", input.AppStatus)
+	record.Set("app_status_color", input.AppStatusColor)
 	record.Set("updated_at_epoch_ms", time.Now().UnixMilli())
 
 	if err := s.app.SaveNoValidate(record); err != nil {
@@ -1376,8 +1379,8 @@ func (s *sqliteSysDB) updateAppStatus(ctx context.Context, input updateAppStatus
 	return nil
 }
 
-func (s *sqliteSysDB) garbageCollectWorkflows(ctx context.Context, input garbageCollectWorkflowsInput) error {
-	cutoffMs := input.cutoffTime.UnixMilli()
+func (s *sqliteSysDB) GarbageCollectWorkflows(ctx context.Context, input GarbageCollectInput) error {
+	cutoffMs := input.CutoffTime.UnixMilli()
 
 	params := dbx.Params{
 		"cutoff":   cutoffMs,
@@ -1430,14 +1433,14 @@ func (s *sqliteSysDB) garbageCollectWorkflows(ctx context.Context, input garbage
 	return nil
 }
 
-func (s *sqliteSysDB) setKV(ctx context.Context, input setKVInput) error {
+func (s *sqliteSysDB) SetKV(ctx context.Context, input SetKVInput) error {
 	_, err := s.app.DB().NewQuery(`INSERT INTO pt_kv (id, key, value, updated_at_epoch_ms)
 		VALUES ({:id}, {:key}, {:value}, {:updated_at})
 		ON CONFLICT (key)
 		DO UPDATE SET value = excluded.value, updated_at_epoch_ms = excluded.updated_at_epoch_ms`).Bind(dbx.Params{
 		"id":         core.GenerateDefaultRandomId(),
-		"key":        input.key,
-		"value":      derefStr(input.value),
+		"key":        input.Key,
+		"value":      derefStr(input.Value),
 		"updated_at": time.Now().UnixMilli(),
 	}).Execute()
 
@@ -1447,11 +1450,11 @@ func (s *sqliteSysDB) setKV(ctx context.Context, input setKVInput) error {
 	return nil
 }
 
-func (s *sqliteSysDB) getKV(ctx context.Context, input getKVInput) (*string, error) {
+func (s *sqliteSysDB) GetKV(ctx context.Context, input GetKVInput) (*string, error) {
 	var value sql.NullString
 	err := s.app.DB().Select("value").
 		From("pt_kv").
-		Where(dbx.HashExp{"key": input.key}).
+		Where(dbx.HashExp{"key": input.Key}).
 		Row(&value)
 
 	if err != nil {
@@ -1467,9 +1470,9 @@ func (s *sqliteSysDB) getKV(ctx context.Context, input getKVInput) (*string, err
 	return nil, nil
 }
 
-func (s *sqliteSysDB) deleteKV(ctx context.Context, input deleteKVInput) error {
+func (s *sqliteSysDB) DeleteKV(ctx context.Context, input DeleteKVInput) error {
 	_, err := s.app.DB().Delete("pt_kv", dbx.HashExp{
-		"key": input.key,
+		"key": input.Key,
 	}).Execute()
 
 	if err != nil {
