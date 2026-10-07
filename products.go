@@ -3,9 +3,11 @@ package turbine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
+	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
@@ -62,13 +64,18 @@ func SendProduct(ctx context.Context, fileName string, data io.Reader, metadata 
 		return nil // Already stored, dedup
 	}
 
-	// Look up step name from operation outputs
+	// Look up step name from operation outputs. A missing step only leaves the
+	// name empty.
 	var functionName string
-	_ = rt.app.DB().Select("function_name").
-		From(collectionOperationOutputs).
-		Where(dbx.HashExp{"workflow_id": workflowID, "function_id": functionID}).
-		Limit(1).
-		Row(&functionName)
+	steps, stepsErr := rt.systemDB.GetWorkflowSteps(ctx, GetWorkflowStepsInput{WorkflowID: workflowID})
+	if stepsErr == nil {
+		for _, step := range steps {
+			if step.FunctionID == functionID {
+				functionName = step.FunctionName
+				break
+			}
+		}
+	}
 
 	// Create record
 	record := core.NewRecord(col)
@@ -91,11 +98,33 @@ func SendProduct(ctx context.Context, fileName string, data io.Reader, metadata 
 	record.Set("file", f)
 	record.Set("size", len(fileBytes))
 
-	if err := rt.app.Save(record); err != nil {
+	if err := saveProduct(rt.app, record); err != nil {
 		return fmt.Errorf("turbine: failed to save product: %w", err)
 	}
 
 	return dispatchToSender(ctx, rt, record, bytes.NewReader(fileBytes))
+}
+
+// saveProduct validates and saves a new product record. The workflow_id
+// relation points at pt_workflow_status, which stays empty when the workflow
+// state lives in an external SystemDatabase, so relation validation of that
+// one field is skipped and the record is saved without the built-in
+// validation. Every other field is still validated.
+func saveProduct(app core.App, record *core.Record) error {
+	if record.GetString("workflow_id") == "" {
+		return errors.New("workflow_id is required")
+	}
+	if err := app.Validate(record); err != nil {
+		var fieldErrs validation.Errors
+		if !errors.As(err, &fieldErrs) {
+			return err
+		}
+		delete(fieldErrs, "workflow_id")
+		if len(fieldErrs) > 0 {
+			return fieldErrs
+		}
+	}
+	return app.SaveNoValidate(record)
 }
 
 func dispatchToSender(ctx context.Context, rt *Runtime, record *core.Record, data io.Reader) error {
@@ -120,7 +149,7 @@ func dispatchToSender(ctx context.Context, rt *Runtime, record *core.Record, dat
 	if sendErr != nil {
 		record.Set("status", "failed")
 		record.Set("error", sendErr.Error())
-		if saveErr := rt.app.Save(record); saveErr != nil {
+		if saveErr := rt.app.SaveNoValidate(record); saveErr != nil {
 			rt.app.Logger().Error("failed to update product status to failed", "product_id", record.Id, "error", saveErr, "source", "system")
 		}
 		return sendErr
@@ -128,7 +157,7 @@ func dispatchToSender(ctx context.Context, rt *Runtime, record *core.Record, dat
 
 	record.Set("status", "sent")
 	record.Set("error", "")
-	if saveErr := rt.app.Save(record); saveErr != nil {
+	if saveErr := rt.app.SaveNoValidate(record); saveErr != nil {
 		rt.app.Logger().Error("failed to update product status to sent", "product_id", record.Id, "error", saveErr, "source", "system")
 	}
 	return nil

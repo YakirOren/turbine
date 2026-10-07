@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 // ErrShuttingDown is returned when a workflow is rejected because the runtime is draining.
@@ -279,7 +280,68 @@ func (rt *Runtime) Shutdown() {
 // GarbageCollect removes completed workflows older than the configured retention period.
 func (rt *Runtime) GarbageCollect() error {
 	cutoff := time.Now().Add(-rt.config.GCRetention)
-	return rt.systemDB.GarbageCollectWorkflows(rt.ctx, GarbageCollectInput{CutoffTime: cutoff})
+	if err := rt.systemDB.GarbageCollectWorkflows(rt.ctx, GarbageCollectInput{CutoffTime: cutoff}); err != nil {
+		return err
+	}
+	if rt.config.SystemDatabase != nil {
+		// The built-in implementation deletes products with their workflows.
+		// An external one cannot reach the PocketBase products table.
+		return rt.pruneOrphanProducts(cutoff)
+	}
+	return nil
+}
+
+// pruneOrphanProducts deletes products created before cutoff whose workflow
+// no longer exists in the SystemDatabase. Records are deleted through the app
+// so their stored files are removed as well.
+func (rt *Runtime) pruneOrphanProducts(cutoff time.Time) error {
+	var candidates []struct {
+		ID         string `db:"id"`
+		WorkflowID string `db:"workflow_id"`
+	}
+	err := rt.app.DB().Select("id", "workflow_id").
+		From(collectionProducts).
+		Where(dbx.NewExp("created < {:cutoff}", dbx.Params{"cutoff": cutoff.UTC().Format(types.DefaultDateLayout)})).
+		All(&candidates)
+	if err != nil {
+		return fmt.Errorf("failed to list products for gc: %w", err)
+	}
+
+	const chunkSize = 200
+	for start := 0; start < len(candidates); start += chunkSize {
+		chunk := candidates[start:min(start+chunkSize, len(candidates))]
+		ids := make([]string, 0, len(chunk))
+		seen := make(map[string]struct{}, len(chunk))
+		for _, c := range chunk {
+			if _, ok := seen[c.WorkflowID]; !ok {
+				seen[c.WorkflowID] = struct{}{}
+				ids = append(ids, c.WorkflowID)
+			}
+		}
+
+		page, err := rt.systemDB.QueryWorkflows(rt.ctx, WorkflowQuery{IDs: ids, Limit: len(ids)})
+		if err != nil {
+			return fmt.Errorf("failed to look up product workflows for gc: %w", err)
+		}
+		alive := make(map[string]struct{}, len(page.Items))
+		for _, wf := range page.Items {
+			alive[wf.ID] = struct{}{}
+		}
+
+		for _, c := range chunk {
+			if _, ok := alive[c.WorkflowID]; ok {
+				continue
+			}
+			record, err := rt.app.FindRecordById(collectionProducts, c.ID)
+			if err != nil {
+				continue // already deleted
+			}
+			if err := rt.app.Delete(record); err != nil {
+				return fmt.Errorf("failed to delete orphan product %s: %w", c.ID, err)
+			}
+		}
+	}
+	return nil
 }
 
 // baseLogger returns the runtime's configured logger, falling back to the app logger.

@@ -1242,13 +1242,15 @@ func (rt *Runtime) Cancel(workflowID string) error {
 	}
 	if transitioned {
 		rt.app.Logger().Info("workflow cancelled", "workflow_id", workflowID, "source", "system")
-		record, err := rt.app.FindRecordById(collectionStatus, workflowID)
-		if err != nil {
+		statuses, err := rt.systemDB.ListWorkflows(rt.ctx, ListWorkflowsInput{WorkflowIDs: []string{workflowID}})
+		if err != nil || len(statuses) == 0 {
+			if err == nil {
+				err = NewErrWorkflowNotFound(workflowID)
+			}
 			rt.app.Logger().Error("failed to look up cancelled workflow for dispatch", "workflow_id", workflowID, "error", err, "source", "system")
 			return nil
 		}
-		name := record.GetString("name")
-		go rt.dispatchEvent(workflowID, name, StatusCancelled, nil, nil)
+		go rt.dispatchEvent(workflowID, statuses[0].Name, StatusCancelled, nil, nil)
 	}
 
 	return nil
@@ -1368,6 +1370,9 @@ func (rt *Runtime) Steps(workflowID string) ([]StepInfo, error) {
 		}
 		if s.EndedAt != nil {
 			result[i].EndedAt = *s.EndedAt
+		}
+		if s.ChildWorkflowID != nil {
+			result[i].ChildWorkflowID = *s.ChildWorkflowID
 		}
 	}
 	return result, nil
