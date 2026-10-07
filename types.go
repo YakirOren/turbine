@@ -80,6 +80,8 @@ type Status struct {
 	AppStatusColor     string        `json:"app_status_color,omitempty"`
 	Summary            string        `json:"summary,omitempty"`
 	Tags               []string      `json:"tags,omitempty"`
+	OwnerXID           string        `json:"owner_xid,omitempty"`
+	ParentFunctionID   int           `json:"parent_function_id,omitempty"`
 }
 
 // Handle provides methods to interact with a running or completed workflow.
@@ -105,6 +107,8 @@ type StepInfo struct {
 	Error        string `json:"error,omitempty"`
 	StartedAt    int64  `json:"started_at_epoch_ms,omitempty"`
 	EndedAt      int64  `json:"ended_at_epoch_ms,omitempty"`
+	// ChildWorkflowID is the workflow started by this step, if any.
+	ChildWorkflowID string `json:"child_workflow_id,omitempty"`
 }
 
 // workflowState holds the runtime state for a workflow execution.

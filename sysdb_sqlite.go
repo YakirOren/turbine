@@ -29,6 +29,16 @@ type sqliteSysDB struct {
 	launched bool
 }
 
+// NewSQLiteSystemDatabase returns the built-in SystemDatabase backed by the
+// PocketBase SQLite database of app, whose pt_* collections must already exist
+// (run the application migrations first). It is what Runtime uses when
+// Config.SystemDatabase is nil, except that it owns a private notification
+// bus: when it is used standalone (for example to run a conformance suite),
+// waiters are only woken by calls made through the same value.
+func NewSQLiteSystemDatabase(app core.App) SystemDatabase {
+	return newSQLiteSysDB(app, newEventBus())
+}
+
 func newSQLiteSysDB(app core.App, eb *eventBus) *sqliteSysDB {
 	return &sqliteSysDB{
 		app:      app,
@@ -58,8 +68,8 @@ func derefStr(s *string) string {
 
 // workflowExists returns nil if the workflow exists, or an ErrWorkflowNotFound if not.
 func (s *sqliteSysDB) workflowExists(workflowID string) error {
-	var exists int
-	err := s.app.DB().Select("1").
+	var exists string
+	err := s.app.DB().Select("id").
 		From("pt_workflow_status").
 		Where(dbx.HashExp{"id": workflowID}).
 		Limit(1).
@@ -613,10 +623,11 @@ func (s *sqliteSysDB) ForkWorkflow(ctx context.Context, input ForkWorkflowInput)
 		if input.StartStepID > 0 {
 			_, txErr = txApp.DB().NewQuery(`INSERT INTO pt_operation_outputs
 				(id, workflow_id, function_id, output, error, function_name, child_workflow_id, started_at_epoch_ms, ended_at_epoch_ms)
-				SELECT {:new_uuid} || '_' || function_id, workflow_id, function_id, output, error, function_name, child_workflow_id, started_at_epoch_ms, ended_at_epoch_ms
+				SELECT {:new_uuid} || '_' || function_id, {:new_id}, function_id, output, error, function_name, child_workflow_id, started_at_epoch_ms, ended_at_epoch_ms
 				FROM pt_operation_outputs
 				WHERE workflow_id = {:orig_id} AND function_id < {:start_step}`).Bind(dbx.Params{
 				"new_uuid":   newID,
+				"new_id":     newID,
 				"orig_id":    input.OriginalWorkflowID,
 				"start_step": input.StartStepID,
 			}).Execute()
@@ -800,7 +811,7 @@ func (s *sqliteSysDB) CheckOperationExecution(ctx context.Context, input CheckOp
 }
 
 func (s *sqliteSysDB) GetWorkflowSteps(ctx context.Context, input GetWorkflowStepsInput) ([]StepRecord, error) {
-	rows, err := s.app.DB().Select("function_id", "function_name", "output", "error", "started_at_epoch_ms", "ended_at_epoch_ms").
+	rows, err := s.app.DB().Select("function_id", "function_name", "output", "error", "started_at_epoch_ms", "ended_at_epoch_ms", "child_workflow_id").
 		From("pt_operation_outputs").
 		Where(dbx.HashExp{"workflow_id": input.WorkflowID}).
 		OrderBy("function_id ASC").
@@ -812,11 +823,11 @@ func (s *sqliteSysDB) GetWorkflowSteps(ctx context.Context, input GetWorkflowSte
 
 	var steps []StepRecord
 	for rows.Next() {
-		var step StepRecord
-		var funcName, output, errStr sql.NullString
+		step := StepRecord{WorkflowUUID: input.WorkflowID}
+		var funcName, output, errStr, childID sql.NullString
 		var startedAt, endedAt sql.NullInt64
 
-		if err := rows.Scan(&step.FunctionID, &funcName, &output, &errStr, &startedAt, &endedAt); err != nil {
+		if err := rows.Scan(&step.FunctionID, &funcName, &output, &errStr, &startedAt, &endedAt, &childID); err != nil {
 			return nil, fmt.Errorf("failed to scan step row: %w", err)
 		}
 
@@ -834,6 +845,9 @@ func (s *sqliteSysDB) GetWorkflowSteps(ctx context.Context, input GetWorkflowSte
 		}
 		if endedAt.Valid {
 			step.EndedAt = &endedAt.Int64
+		}
+		if childID.Valid {
+			step.ChildWorkflowID = &childID.String
 		}
 
 		steps = append(steps, step)
@@ -1434,13 +1448,23 @@ func (s *sqliteSysDB) GarbageCollectWorkflows(ctx context.Context, input Garbage
 }
 
 func (s *sqliteSysDB) SetKV(ctx context.Context, input SetKVInput) error {
-	_, err := s.app.DB().NewQuery(`INSERT INTO pt_kv (id, key, value, updated_at_epoch_ms)
-		VALUES ({:id}, {:key}, {:value}, {:updated_at})
+	// A nil Schema keeps the stored one, "" clears it (NULL).
+	var schema any
+	if input.Schema != nil && *input.Schema != "" {
+		schema = *input.Schema
+	}
+
+	_, err := s.app.DB().NewQuery(`INSERT INTO pt_kv (id, key, value, schema, updated_at_epoch_ms)
+		VALUES ({:id}, {:key}, {:value}, {:schema}, {:updated_at})
 		ON CONFLICT (key)
-		DO UPDATE SET value = excluded.value, updated_at_epoch_ms = excluded.updated_at_epoch_ms`).Bind(dbx.Params{
+		DO UPDATE SET value = excluded.value,
+			schema = CASE WHEN {:set_schema} THEN excluded.schema ELSE pt_kv.schema END,
+			updated_at_epoch_ms = excluded.updated_at_epoch_ms`).Bind(dbx.Params{
 		"id":         core.GenerateDefaultRandomId(),
 		"key":        input.Key,
 		"value":      derefStr(input.Value),
+		"schema":     schema,
+		"set_schema": input.Schema != nil,
 		"updated_at": time.Now().UnixMilli(),
 	}).Execute()
 
@@ -1479,4 +1503,282 @@ func (s *sqliteSysDB) DeleteKV(ctx context.Context, input DeleteKVInput) error {
 		return fmt.Errorf("failed to delete KV: %w", err)
 	}
 	return nil
+}
+
+// likeEscape escapes the LIKE wildcards of text for use with ESCAPE '\'.
+func likeEscape(text string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
+}
+
+// inValues converts a slice to the variadic form dbx.In expects.
+func inValues[T ~string](values []T) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = string(v)
+	}
+	return out
+}
+
+// tagLikeExp matches workflows whose JSON tags array contains tag as an element.
+func tagLikeExp(tag string, n int) dbx.Expression {
+	encoded, _ := json.Marshal(tag)
+	name := fmt.Sprintf("tag%d", n)
+	return dbx.NewExp("tags LIKE {:"+name+"} ESCAPE '\\'", dbx.Params{name: "%" + likeEscape(string(encoded)) + "%"})
+}
+
+func clampPage(offset, limit int) (int, int) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = DefaultQueryLimit
+	}
+	if limit > MaxQueryLimit {
+		limit = MaxQueryLimit
+	}
+	return offset, limit
+}
+
+func (s *sqliteSysDB) QueryWorkflows(ctx context.Context, query WorkflowQuery) (WorkflowPage, error) {
+	where := []dbx.Expression{}
+	if len(query.IDs) > 0 {
+		where = append(where, dbx.In("id", inValues(query.IDs)...))
+	}
+	if len(query.Statuses) > 0 {
+		where = append(where, dbx.In("status", inValues(query.Statuses)...))
+	}
+	if len(query.Names) > 0 {
+		where = append(where, dbx.In("name", inValues(query.Names)...))
+	}
+	if query.NameContains != "" {
+		where = append(where, dbx.NewExp("LOWER(name) LIKE {:name_like} ESCAPE '\\'",
+			dbx.Params{"name_like": "%" + likeEscape(strings.ToLower(query.NameContains)) + "%"}))
+	}
+	if len(query.Tags) > 0 {
+		tagExps := make([]dbx.Expression, len(query.Tags))
+		for i, tag := range query.Tags {
+			tagExps[i] = tagLikeExp(tag, i)
+		}
+		where = append(where, dbx.Or(tagExps...))
+	}
+	if query.QueueName != "" {
+		where = append(where, dbx.HashExp{"queue_name": query.QueueName})
+	}
+	if query.ParentWorkflowID != "" {
+		where = append(where, dbx.HashExp{"parent_workflow_id": query.ParentWorkflowID})
+	}
+	if query.CreatedFrom > 0 {
+		where = append(where, dbx.NewExp("created_at_epoch_ms >= {:created_from}", dbx.Params{"created_from": query.CreatedFrom}))
+	}
+	if query.CreatedTo > 0 {
+		where = append(where, dbx.NewExp("created_at_epoch_ms < {:created_to}", dbx.Params{"created_to": query.CreatedTo}))
+	}
+
+	var total int
+	if err := s.app.DB().Select("COUNT(*)").From("pt_workflow_status").
+		Where(dbx.And(where...)).Row(&total); err != nil {
+		return WorkflowPage{}, fmt.Errorf("failed to count workflows: %w", err)
+	}
+
+	sortCol := "created_at_epoch_ms"
+	switch query.SortField {
+	case WorkflowSortUpdatedAt:
+		sortCol = "updated_at_epoch_ms"
+	case WorkflowSortName:
+		sortCol = "name"
+	case WorkflowSortStatus:
+		sortCol = "status"
+	}
+	dir := "ASC"
+	if query.SortDesc {
+		dir = "DESC"
+	}
+	offset, limit := clampPage(query.Offset, query.Limit)
+
+	cols := []string{
+		"id", "status", "name", "executor_id", "created_at_epoch_ms", "updated_at_epoch_ms",
+		"application_version", "application_id", "recovery_attempts", "queue_name",
+		"workflow_timeout_ms", "workflow_deadline_epoch_ms",
+		"deduplication_id", "priority", "queue_partition_key", "forked_from_workflow_id", "parent_workflow_id",
+		"app_status", "app_status_color", "tags", "summary", "error", "owner_xid", "parent_function_id",
+	}
+	if query.IncludeInput {
+		cols = append(cols, "inputs")
+	}
+	if query.IncludeOutput {
+		cols = append(cols, "output")
+	}
+
+	rows, err := s.app.DB().Select(cols...).From("pt_workflow_status").
+		Where(dbx.And(where...)).
+		OrderBy(sortCol+" "+dir, "id ASC").
+		Offset(int64(offset)).Limit(int64(limit)).
+		Rows()
+	if err != nil {
+		return WorkflowPage{}, fmt.Errorf("failed to query workflows: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	page := WorkflowPage{Total: total}
+	for rows.Next() {
+		var wf Status
+		var createdAtMs, updatedAtMs int64
+		var timeoutMs, deadlineMs, parentFnID sql.NullInt64
+		var queueName, appVersion, dedupID, partitionKey, forkedFrom, parentWfID sql.NullString
+		var appStatus, appStatusColor, tagsStr, summary, errText, ownerXID sql.NullString
+		var inputStr, outputStr sql.NullString
+
+		scanArgs := []any{
+			&wf.ID, &wf.Status, &wf.Name, &wf.ExecutorID,
+			&createdAtMs, &updatedAtMs,
+			&appVersion, &wf.ApplicationID, &wf.Attempts,
+			&queueName, &timeoutMs, &deadlineMs,
+			&dedupID, &wf.Priority, &partitionKey, &forkedFrom, &parentWfID,
+			&appStatus, &appStatusColor, &tagsStr, &summary, &errText, &ownerXID, &parentFnID,
+		}
+		if query.IncludeInput {
+			scanArgs = append(scanArgs, &inputStr)
+		}
+		if query.IncludeOutput {
+			scanArgs = append(scanArgs, &outputStr)
+		}
+		if err := rows.Scan(scanArgs...); err != nil {
+			return WorkflowPage{}, fmt.Errorf("failed to scan workflow row: %w", err)
+		}
+
+		wf.CreatedAt = time.UnixMilli(createdAtMs)
+		wf.UpdatedAt = time.UnixMilli(updatedAtMs)
+		wf.QueueName = queueName.String
+		wf.ApplicationVersion = appVersion.String
+		wf.DeduplicationID = dedupID.String
+		wf.QueuePartitionKey = partitionKey.String
+		wf.ForkedFrom = forkedFrom.String
+		wf.ParentWorkflowID = parentWfID.String
+		wf.AppStatus = appStatus.String
+		wf.AppStatusColor = appStatusColor.String
+		wf.Summary = summary.String
+		wf.OwnerXID = ownerXID.String
+		wf.ParentFunctionID = int(parentFnID.Int64)
+		if timeoutMs.Valid && timeoutMs.Int64 > 0 {
+			wf.Timeout = time.Duration(timeoutMs.Int64) * time.Millisecond
+		}
+		if deadlineMs.Valid && deadlineMs.Int64 > 0 {
+			wf.Deadline = time.UnixMilli(deadlineMs.Int64)
+		}
+		if errText.Valid && errText.String != "" {
+			wf.Error = errors.New(errText.String)
+		}
+		if inputStr.Valid && inputStr.String != "" {
+			wf.Input = &inputStr.String
+		}
+		if outputStr.Valid && outputStr.String != "" {
+			wf.Output = &outputStr.String
+		}
+		if tagsStr.Valid && tagsStr.String != "" {
+			if unmarshalErr := json.Unmarshal([]byte(tagsStr.String), &wf.Tags); unmarshalErr != nil {
+				s.app.Logger().Warn("failed to parse workflow tags", "workflow_id", wf.ID, "error", unmarshalErr)
+			}
+		}
+		page.Items = append(page.Items, wf)
+	}
+	return page, rows.Err()
+}
+
+func (s *sqliteSysDB) CountWorkflows(ctx context.Context, input CountWorkflowsInput) ([]WorkflowCount, error) {
+	bucketCol := "(0)"
+	groupBy := []string{"status"}
+	orderBy := []string{"status ASC"}
+	if input.BucketMs > 0 {
+		bucketCol = fmt.Sprintf("(created_at_epoch_ms / %d) * %d", input.BucketMs, input.BucketMs)
+		groupBy = []string{"bucket", "status"}
+		orderBy = []string{"bucket ASC", "status ASC"}
+	}
+
+	q := s.app.DB().
+		Select(bucketCol+" AS bucket", "status", "COUNT(*) AS cnt").
+		From("pt_workflow_status").
+		GroupBy(groupBy...).
+		OrderBy(orderBy...)
+
+	if input.QueueName != "" {
+		q.AndWhere(dbx.HashExp{"queue_name": input.QueueName})
+	}
+	if len(input.Names) > 0 {
+		q.AndWhere(dbx.In("name", inValues(input.Names)...))
+	}
+	if len(input.Statuses) > 0 {
+		q.AndWhere(dbx.In("status", inValues(input.Statuses)...))
+	}
+	if input.Tag != "" {
+		q.AndWhere(tagLikeExp(input.Tag, 0))
+	}
+	if input.CreatedFrom > 0 {
+		q.AndWhere(dbx.NewExp("created_at_epoch_ms >= {:created_from}", dbx.Params{"created_from": input.CreatedFrom}))
+	}
+	if input.CreatedTo > 0 {
+		q.AndWhere(dbx.NewExp("created_at_epoch_ms < {:created_to}", dbx.Params{"created_to": input.CreatedTo}))
+	}
+
+	var rows []struct {
+		Bucket int64  `db:"bucket"`
+		Status string `db:"status"`
+		Count  int    `db:"cnt"`
+	}
+	if err := q.All(&rows); err != nil {
+		return nil, fmt.Errorf("failed to count workflows: %w", err)
+	}
+
+	result := make([]WorkflowCount, len(rows))
+	for i, r := range rows {
+		result[i] = WorkflowCount{Bucket: r.Bucket, Status: StatusType(r.Status), Count: r.Count}
+	}
+	return result, nil
+}
+
+func (s *sqliteSysDB) ListKV(ctx context.Context, input ListKVInput) (KVPage, error) {
+	where := []dbx.Expression{}
+	if input.Prefix != "" {
+		where = append(where, dbx.NewExp("key LIKE {:prefix} ESCAPE '\\'", dbx.Params{"prefix": likeEscape(input.Prefix) + "%"}))
+	}
+	if input.Key != "" {
+		where = append(where, dbx.HashExp{"key": input.Key})
+	}
+	if input.ID != "" {
+		where = append(where, dbx.HashExp{"id": input.ID})
+	}
+
+	var total int
+	if err := s.app.DB().Select("COUNT(*)").From("pt_kv").Where(dbx.And(where...)).Row(&total); err != nil {
+		return KVPage{}, fmt.Errorf("failed to count KV: %w", err)
+	}
+
+	offset, limit := clampPage(input.Offset, input.Limit)
+	rows, err := s.app.DB().Select("id", "key", "value", "schema", "updated_at_epoch_ms").From("pt_kv").
+		Where(dbx.And(where...)).
+		OrderBy("key ASC").
+		Offset(int64(offset)).Limit(int64(limit)).
+		Rows()
+	if err != nil {
+		return KVPage{}, fmt.Errorf("failed to list KV: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	page := KVPage{Total: total}
+	for rows.Next() {
+		var entry KVEntry
+		var value, schema sql.NullString
+		var updatedAt sql.NullInt64
+		if err := rows.Scan(&entry.ID, &entry.Key, &value, &schema, &updatedAt); err != nil {
+			return KVPage{}, fmt.Errorf("failed to scan KV row: %w", err)
+		}
+		if value.Valid {
+			entry.Value = &value.String
+		}
+		if schema.Valid && schema.String != "" && schema.String != "null" {
+			entry.Schema = &schema.String
+		}
+		entry.UpdatedAt = updatedAt.Int64
+		page.Items = append(page.Items, entry)
+	}
+	return page, rows.Err()
 }

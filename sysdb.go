@@ -155,6 +155,34 @@ type SystemDatabase interface {
 	// error, never ErrWorkflowNotFound.
 	ListWorkflows(ctx context.Context, input ListWorkflowsInput) ([]Status, error)
 
+	// QueryWorkflows is the paginated, sortable workflow query used by the
+	// dashboard. Every non-empty filter of query is ANDed; see WorkflowQuery
+	// for the exact semantics of each filter, the sort order and the Limit
+	// defaults. The returned WorkflowPage.Total is the number of rows matching the
+	// filters ignoring Offset and Limit, so a client can compute the page
+	// count. An offset past the end yields empty Items with the real Total
+	// (never an error).
+	//
+	// Each returned Status carries everything ListWorkflows returns, plus
+	// OwnerXID, ParentFunctionID, Error (an error with the stored error text,
+	// nil when the error column is empty) and Output (a *string with the
+	// stored encoded output, nil when the output is empty). Status.Input is a
+	// *string with the stored encoded input, set only when
+	// query.IncludeInput is true (and nil when the stored input is empty);
+	// Output is likewise only set when query.IncludeOutput is true. Tags is
+	// decoded from the JSON array. An empty result is a nil or empty Items
+	// slice with a nil error, never ErrWorkflowNotFound.
+	QueryWorkflows(ctx context.Context, query WorkflowQuery) (WorkflowPage, error)
+
+	// CountWorkflows returns workflow counts grouped by status and, when
+	// input.BucketMs > 0, by creation-time bucket. Only groups with a count
+	// above zero are returned, ordered by Bucket ascending and then by Status
+	// ascending (string order). Filters are ANDed; see CountWorkflowsInput.
+	// With BucketMs == 0 every returned WorkflowCount has Bucket 0, so the
+	// result has at most one row per status. No matching workflow yields an
+	// empty result and a nil error.
+	CountWorkflows(ctx context.Context, input CountWorkflowsInput) ([]WorkflowCount, error)
+
 	// UpdateWorkflowOutcome sets the terminal status (normally StatusSuccess
 	// or StatusError) with the encoded Output and ErrorMsg of the workflow,
 	// sets updated_at to now and clears deduplication_id (releasing the
@@ -478,8 +506,11 @@ type SystemDatabase interface {
 	// single transaction. Dependent rows are deleted first (manual cascade):
 	// pt_operation_outputs (workflow_id), pt_notifications (destination_id),
 	// pt_workflow_events (workflow_id), pt_workflow_events_history
-	// (workflow_id) and pt_products (workflow_id), and then the workflow
-	// rows themselves. Deleting zero rows is not an error.
+	// (workflow_id) and, in the built-in implementation only, pt_products
+	// (workflow_id), and then the workflow rows themselves. Deleting zero rows
+	// is not an error. An external implementation cannot reach the PocketBase
+	// products table: when Config.SystemDatabase is set, Runtime.GarbageCollect
+	// prunes the products of workflows that no longer exist after this call.
 	GarbageCollectWorkflows(ctx context.Context, input GarbageCollectInput) error
 
 	// SetKV upserts the value for Key (unique key, last write wins), setting
@@ -493,6 +524,14 @@ type SystemDatabase interface {
 
 	// DeleteKV removes Key. Deleting a missing key is not an error.
 	DeleteKV(ctx context.Context, input DeleteKVInput) error
+
+	// ListKV returns a page of key/value entries ordered by Key ascending,
+	// filtered by the non-empty fields of input (see ListKVInput). Total is
+	// the number of entries matching the filters ignoring Offset and Limit.
+	// An empty store yields empty Items and Total 0, never an error. Each
+	// entry's ID is a stable, unique identifier of the row that stays the same
+	// across SetKV overwrites of the same key.
+	ListKV(ctx context.Context, input ListKVInput) (KVPage, error)
 }
 
 // InsertWorkflowResult is the state of a workflow row as stored after
@@ -654,6 +693,10 @@ type StepRecord struct {
 	// StartedAt and EndedAt are epoch milliseconds; nil when NULL.
 	StartedAt *int64
 	EndedAt   *int64
+	// ChildWorkflowID is the ID of the child workflow started by the step
+	// (see RecordChildWorkflow); nil when NULL, "" when the step is not a
+	// child-workflow step.
+	ChildWorkflowID *string
 }
 
 // SendInput is the input for sending a notification to a workflow.
@@ -742,6 +785,12 @@ type GarbageCollectInput struct {
 type SetKVInput struct {
 	Key   string
 	Value *string
+	// Schema is an optional JSON Schema document describing Value, used by
+	// the dashboard to render a form; it is never validated against Value by
+	// the database. nil leaves the stored schema unchanged (a new key then
+	// has no schema), a pointer to the empty string removes the stored schema
+	// and any other value replaces it.
+	Schema *string
 }
 
 // GetKVInput is the input of SystemDatabase.GetKV.
@@ -752,4 +801,154 @@ type GetKVInput struct {
 // DeleteKVInput is the input of SystemDatabase.DeleteKV.
 type DeleteKVInput struct {
 	Key string
+}
+
+// WorkflowSortField selects the column QueryWorkflows sorts by.
+type WorkflowSortField string
+
+// Sort fields accepted by WorkflowQuery.SortField.
+const (
+	WorkflowSortCreatedAt WorkflowSortField = "created_at"
+	WorkflowSortUpdatedAt WorkflowSortField = "updated_at"
+	WorkflowSortName      WorkflowSortField = "name"
+	WorkflowSortStatus    WorkflowSortField = "status"
+)
+
+// Pagination limits of SystemDatabase.QueryWorkflows and ListKV.
+const (
+	// DefaultQueryLimit is the page size used when a query Limit is 0.
+	DefaultQueryLimit = 50
+	// MaxQueryLimit is the largest page size; larger Limit values are
+	// reduced to it.
+	MaxQueryLimit = 500
+)
+
+// WorkflowQuery is the filter, sort and pagination of
+// SystemDatabase.QueryWorkflows. Empty slices, empty strings and zero values
+// mean "no filter". All filters are ANDed.
+type WorkflowQuery struct {
+	// IDs matches workflows whose ID is any of the values.
+	IDs []string
+	// Statuses matches workflows whose status is any of the values.
+	Statuses []StatusType
+	// Names matches workflows whose name equals any of the values.
+	Names []string
+	// NameContains matches workflows whose name contains the text as a
+	// case-insensitive substring. LIKE wildcards in the text are matched
+	// literally.
+	NameContains string
+	// Tags matches workflows having ANY of the tags. Tags are stored as a
+	// JSON array string and a tag matches a whole array element, not a
+	// substring of one.
+	Tags []string
+	// QueueName matches workflows enqueued on exactly this queue.
+	QueueName string
+	// ParentWorkflowID matches the child workflows of this workflow.
+	ParentWorkflowID string
+	// CreatedFrom and CreatedTo bound created_at in epoch milliseconds: 0
+	// means unbounded, CreatedFrom is inclusive (>=) and CreatedTo is
+	// exclusive (<).
+	CreatedFrom int64
+	CreatedTo   int64
+	// SortField defaults to WorkflowSortCreatedAt when empty. Rows with equal
+	// sort values are ordered by ID ascending so pagination is stable. The
+	// order of names and statuses is the database collation order of the
+	// strings (binary in the built-in implementation, so upper case sorts
+	// before lower case).
+	SortField WorkflowSortField
+	// SortDesc sorts descending; the default is ascending.
+	SortDesc bool
+	// Offset is the number of rows to skip; negative values count as 0.
+	Offset int
+	// Limit is the page size: 0 (or negative) means DefaultQueryLimit and
+	// values above MaxQueryLimit are reduced to MaxQueryLimit.
+	Limit int
+	// IncludeInput selects whether Status.Input is populated.
+	IncludeInput bool
+	// IncludeOutput selects whether Status.Output is populated.
+	IncludeOutput bool
+}
+
+// WorkflowPage is the result of SystemDatabase.QueryWorkflows.
+type WorkflowPage struct {
+	// Items is the requested page, in the requested order.
+	Items []Status
+	// Total is the number of workflows matching the filters, ignoring Offset
+	// and Limit.
+	Total int
+}
+
+// CountWorkflowsInput is the filter of SystemDatabase.CountWorkflows. Empty
+// slices, empty strings and zero values mean "no filter". All filters are
+// ANDed.
+type CountWorkflowsInput struct {
+	// QueueName counts only workflows enqueued on exactly this queue.
+	QueueName string
+	// Names counts only workflows whose name equals any of the values.
+	Names []string
+	// Statuses counts only workflows whose status is any of the values.
+	Statuses []StatusType
+	// Tag counts only workflows having this tag, matched against whole
+	// elements of the stored JSON array of tags.
+	Tag string
+	// CreatedFrom and CreatedTo bound created_at in epoch milliseconds: 0
+	// means unbounded, CreatedFrom is inclusive (>=) and CreatedTo is
+	// exclusive (<).
+	CreatedFrom int64
+	CreatedTo   int64
+	// BucketMs is the width in milliseconds of the time buckets. A positive
+	// value groups workflows by (created_at / BucketMs) * BucketMs (integer
+	// division, so buckets are aligned to the Unix epoch). 0 disables
+	// bucketing and every WorkflowCount has Bucket 0. Negative values are
+	// treated as 0.
+	BucketMs int64
+}
+
+// WorkflowCount is one group returned by SystemDatabase.CountWorkflows.
+type WorkflowCount struct {
+	// Bucket is the bucket start in epoch milliseconds, 0 when the query was
+	// not bucketed.
+	Bucket int64
+	Status StatusType
+	Count  int
+}
+
+// ListKVInput is the filter and pagination of SystemDatabase.ListKV. Empty
+// fields mean "no filter"; all filters are ANDed.
+type ListKVInput struct {
+	// Prefix matches keys that start with the text. LIKE wildcards in the
+	// text are matched literally.
+	Prefix string
+	// Key matches the entry whose key equals the text exactly.
+	Key string
+	// ID matches the entry with this KVEntry.ID.
+	ID string
+	// Offset is the number of entries to skip; negative values count as 0.
+	Offset int
+	// Limit is the page size: 0 (or negative) means DefaultQueryLimit and
+	// values above MaxQueryLimit are reduced to MaxQueryLimit.
+	Limit int
+}
+
+// KVEntry is a key/value row returned by SystemDatabase.ListKV.
+type KVEntry struct {
+	// ID is the stable identifier of the entry (see SystemDatabase.ListKV).
+	ID  string
+	Key string
+	// Value is the stored encoded value; nil when NULL.
+	Value *string
+	// Schema is the stored JSON Schema document (see SetKVInput.Schema); nil
+	// when the entry has none.
+	Schema *string
+	// UpdatedAt is the last write time in epoch milliseconds.
+	UpdatedAt int64
+}
+
+// KVPage is the result of SystemDatabase.ListKV.
+type KVPage struct {
+	// Items is the requested page ordered by Key ascending.
+	Items []KVEntry
+	// Total is the number of entries matching the filters, ignoring Offset
+	// and Limit.
+	Total int
 }
