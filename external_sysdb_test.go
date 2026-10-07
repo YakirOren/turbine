@@ -206,8 +206,14 @@ func TestGarbageCollectPrunesOrphanProducts(t *testing.T) {
 	if !gone(collected) || !gone(orphan) {
 		t.Fatal("products of removed workflows must be pruned")
 	}
-	if productFileExists(t, rt, orphan) || productFileExists(t, rt, collected) {
-		t.Fatal("stored files of pruned products must be deleted")
+	// PocketBase removes stored files in a background goroutine after the
+	// record delete commits, so wait for it instead of checking once.
+	deadline := time.Now().Add(5 * time.Second)
+	for productFileExists(t, rt, orphan) || productFileExists(t, rt, collected) {
+		if time.Now().After(deadline) {
+			t.Fatal("stored files of pruned products must be deleted")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if gone(alive) || !productFileExists(t, rt, alive) {
 		t.Fatal("products of existing workflows must be kept")
