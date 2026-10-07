@@ -493,3 +493,39 @@ func TestApproveWorkflowChecksSystemDatabase(t *testing.T) {
 		t.Fatalf("approval message = %v, %v", msg, err)
 	}
 }
+
+func TestDeleteWorkflow(t *testing.T) {
+	env := newTestEnv(t)
+	env.seed()
+
+	env.call(http.MethodDelete, "/api/pt/workflows/nope", "", http.StatusNotFound)
+	// w3 is ENQUEUED and w4 PENDING: cancel first.
+	env.call(http.MethodDelete, "/api/pt/workflows/w3", "", http.StatusConflict)
+	env.call(http.MethodDelete, "/api/pt/workflows/w4", "", http.StatusConflict)
+	env.call(http.MethodGet, "/api/pt/workflows/w3", "", http.StatusOK)
+
+	// A product of the workflow goes away with it.
+	col, err := env.app.FindCollectionByNameOrId("pt_products")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prod := core.NewRecord(col)
+	prod.Set("workflow_id", "w1")
+	prod.Set("file_name", "a.txt")
+	prod.Set("status", "stored")
+	if err := env.app.SaveNoValidate(prod); err != nil {
+		t.Fatal(err)
+	}
+
+	env.call(http.MethodDelete, "/api/pt/workflows/w1", "", http.StatusNoContent)
+	env.call(http.MethodGet, "/api/pt/workflows/w1", "", http.StatusNotFound)
+	env.call(http.MethodGet, "/api/pt/workflows/w2", "", http.StatusOK)
+	if _, err := env.app.FindRecordById("pt_products", prod.Id); err == nil {
+		t.Fatal("product of the deleted workflow was kept")
+	}
+	env.call(http.MethodDelete, "/api/pt/workflows/w1", "", http.StatusNotFound)
+
+	if code, _ := env.request(http.MethodDelete, "/api/pt/workflows/w2", "", false); code != http.StatusUnauthorized && code != http.StatusForbidden {
+		t.Fatalf("unauthenticated delete = %d", code)
+	}
+}

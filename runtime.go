@@ -291,6 +291,46 @@ func (rt *Runtime) GarbageCollect() error {
 	return nil
 }
 
+// DeleteWorkflow permanently deletes a workflow and everything recorded for it:
+// the status row, step outputs, events and notifications (through the
+// SystemDatabase) and its products, including their stored files (through the
+// PocketBase app, in both database modes). It returns an *Error with code
+// ErrWorkflowNotFound when the workflow does not exist and ErrWorkflowActive
+// when it is still PENDING or ENQUEUED (cancel it first).
+func (rt *Runtime) DeleteWorkflow(ctx context.Context, id string) error {
+	// Check first so that products are not removed for a workflow that is
+	// missing or refused.
+	page, err := rt.systemDB.QueryWorkflows(ctx, WorkflowQuery{IDs: []string{id}, Limit: 1})
+	if err != nil {
+		return err
+	}
+	if len(page.Items) == 0 {
+		return NewErrWorkflowNotFound(id)
+	}
+	if st := page.Items[0].Status; st == StatusPending || st == StatusEnqueued {
+		return NewErrWorkflowActive(id)
+	}
+
+	products, err := rt.app.FindAllRecords(collectionProducts, dbx.HashExp{"workflow_id": id})
+	if err != nil {
+		return fmt.Errorf("failed to list products of workflow: %w", err)
+	}
+	for _, p := range products {
+		if err := rt.app.Delete(p); err != nil {
+			return fmt.Errorf("failed to delete product %s: %w", p.Id, err)
+		}
+	}
+
+	deleted, err := rt.systemDB.DeleteWorkflow(ctx, DeleteWorkflowInput{WorkflowID: id})
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return NewErrWorkflowNotFound(id)
+	}
+	return nil
+}
+
 // pruneOrphanProducts deletes products created before cutoff whose workflow
 // no longer exists in the SystemDatabase. Records are deleted through the app
 // so their stored files are removed as well.

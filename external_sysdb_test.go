@@ -2,6 +2,7 @@ package turbine
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -304,4 +305,65 @@ func ptrTo[T any](v T) *T { return &v }
 func hasErrorCode(err error, code ErrorCode) bool {
 	e, ok := err.(*Error)
 	return ok && e.Code == code
+}
+
+func TestRuntimeDeleteWorkflowRemovesProducts(t *testing.T) {
+	check := func(t *testing.T, rt *Runtime) {
+		ctx := context.Background()
+		insert := func(id string, st StatusType) {
+			t.Helper()
+			if _, err := rt.systemDB.InsertStatus(ctx, InsertStatusInput{Status: Status{
+				ID: id, Name: "wf", Status: StatusPending, ExecutorID: "local", CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if st != StatusPending {
+				if err := rt.systemDB.UpdateWorkflowOutcome(ctx, UpdateWorkflowOutcomeInput{WorkflowID: id, Status: st}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		insert("done", StatusSuccess)
+		insert("active", StatusPending)
+		doneProduct := newProduct(t, rt, "done", "done.txt")
+		activeProduct := newProduct(t, rt, "active", "active.txt")
+
+		if err := rt.DeleteWorkflow(ctx, "missing"); !errors.Is(err, &Error{Code: ErrWorkflowNotFound}) {
+			t.Fatalf("missing: %v", err)
+		}
+		if err := rt.DeleteWorkflow(ctx, "active"); !errors.Is(err, &Error{Code: ErrWorkflowActive}) {
+			t.Fatalf("active: %v", err)
+		}
+		if _, err := rt.app.FindRecordById(collectionProducts, activeProduct.Id); err != nil {
+			t.Fatal("product of a refused workflow must be kept")
+		}
+		if err := rt.DeleteWorkflow(ctx, "done"); err != nil {
+			t.Fatalf("DeleteWorkflow: %v", err)
+		}
+		if _, err := rt.GetWorkflow("done"); !errors.Is(err, &Error{Code: ErrWorkflowNotFound}) {
+			t.Fatalf("workflow still exists: %v", err)
+		}
+		if _, err := rt.app.FindRecordById(collectionProducts, doneProduct.Id); err == nil {
+			t.Fatal("product must be deleted")
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for productFileExists(t, rt, doneProduct) {
+			if time.Now().After(deadline) {
+				t.Fatal("stored file must be deleted")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !productFileExists(t, rt, activeProduct) {
+			t.Fatal("other product files must be kept")
+		}
+	}
+	t.Run("built-in", func(t *testing.T) {
+		rt, cleanup := setupRuntime(t)
+		defer cleanup()
+		check(t, rt)
+	})
+	t.Run("external", func(t *testing.T) {
+		rt, _ := setupExternalRuntime(t, nil)
+		check(t, rt)
+	})
 }

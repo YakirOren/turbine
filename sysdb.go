@@ -513,6 +513,21 @@ type SystemDatabase interface {
 	// prunes the products of workflows that no longer exist after this call.
 	GarbageCollectWorkflows(ctx context.Context, input GarbageCollectInput) error
 
+	// DeleteWorkflow permanently deletes one workflow: its status row and all
+	// its dependent execution rows (pt_operation_outputs and
+	// pt_workflow_events / pt_workflow_events_history of the workflow, and
+	// pt_notifications addressed to it), atomically in a single transaction.
+	// It returns (true, nil) when the workflow was deleted and (false, nil)
+	// when it does not exist. A workflow that is still active (StatusPending
+	// or StatusEnqueued) is never deleted: the call returns (false,
+	// NewErrWorkflowActive(id)) and the caller must cancel it first. Other
+	// workflows (including children that reference it as parent) are left
+	// untouched. Only the built-in implementation also deletes the
+	// workflow's pt_products rows (like GarbageCollectWorkflows); an external
+	// implementation cannot reach the PocketBase products table and
+	// Runtime.DeleteWorkflow deletes them through the app instead.
+	DeleteWorkflow(ctx context.Context, input DeleteWorkflowInput) (bool, error)
+
 	// SetKV upserts the value for Key (unique key, last write wins), setting
 	// updated_at to now. A nil Value is stored as "". An empty key is
 	// accepted at this layer (validation is done by the runtime).
@@ -773,6 +788,11 @@ type UpdateAppStatusInput struct {
 	WorkflowID     string
 	AppStatus      string
 	AppStatusColor string
+}
+
+// DeleteWorkflowInput is the input of SystemDatabase.DeleteWorkflow.
+type DeleteWorkflowInput struct {
+	WorkflowID string
 }
 
 // GarbageCollectInput is the input of SystemDatabase.GarbageCollectWorkflows.

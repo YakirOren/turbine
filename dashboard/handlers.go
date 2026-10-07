@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -24,6 +25,23 @@ func (h *handlers) cancelWorkflow(e *core.RequestEvent) error {
 		return e.InternalServerError("failed to cancel workflow", err)
 	}
 	return e.JSON(http.StatusOK, map[string]string{"status": "cancelled"})
+}
+
+func (h *handlers) deleteWorkflow(e *core.RequestEvent) error {
+	id := e.Request.PathValue("id")
+	if id == "" {
+		return e.BadRequestError("missing workflow id", nil)
+	}
+	err := h.rt.DeleteWorkflow(e.Request.Context(), id)
+	switch {
+	case err == nil:
+		return e.NoContent(http.StatusNoContent)
+	case errors.Is(err, &turbine.Error{Code: turbine.ErrWorkflowNotFound}):
+		return e.NotFoundError("workflow not found", nil)
+	case errors.Is(err, &turbine.Error{Code: turbine.ErrWorkflowActive}):
+		return e.Error(http.StatusConflict, "workflow is still active, cancel it before deleting", nil)
+	}
+	return e.InternalServerError("failed to delete workflow", err)
 }
 
 func (h *handlers) resumeWorkflow(e *core.RequestEvent) error {

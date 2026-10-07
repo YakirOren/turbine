@@ -14,6 +14,7 @@ func registerRoutes(se *core.ServeEvent, rt *turbine.Runtime) {
 
 	apiGroup.GET("/workflows", h.listWorkflows)
 	apiGroup.GET("/workflows/{id}", h.getWorkflow)
+	apiGroup.DELETE("/workflows/{id}", h.deleteWorkflow)
 	apiGroup.GET("/kv", h.listKV)
 	apiGroup.POST("/kv", h.createKV)
 	apiGroup.GET("/kv/{id}", h.getKV)

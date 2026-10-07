@@ -40,6 +40,7 @@ func RunSuite(t *testing.T, newDB func(t *testing.T) turbine.SystemDatabase) {
 		{"Queue", queueTests},
 		{"AppStatus", appStatusTests},
 		{"GarbageCollect", gcTests},
+		{"DeleteWorkflow", deleteTests},
 		{"KV", kvTests},
 		{"QueryWorkflows", queryTests},
 		{"CountWorkflows", countTests},
@@ -1364,6 +1365,85 @@ var appStatusTests = map[string]func(*testing.T, turbine.SystemDatabase){
 	"missing workflow": func(t *testing.T, db turbine.SystemDatabase) {
 		if err := db.UpdateAppStatus(ctx, turbine.UpdateAppStatusInput{WorkflowID: "nope", AppStatus: "x", AppStatusColor: "red"}); err == nil {
 			t.Fatal("expected an error")
+		}
+	},
+}
+
+var deleteTests = map[string]func(*testing.T, turbine.SystemDatabase){
+	"missing workflow": func(t *testing.T, db turbine.SystemDatabase) {
+		ok, err := db.DeleteWorkflow(ctx, turbine.DeleteWorkflowInput{WorkflowID: "nope"})
+		if ok || err != nil {
+			t.Fatalf("delete = %v, %v, want false, nil", ok, err)
+		}
+	},
+	"active workflows are refused": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("pending"))
+		insert(t, db, enqueued("queued", "q"))
+		for _, id := range []string{"pending", "queued"} {
+			ok, err := db.DeleteWorkflow(ctx, turbine.DeleteWorkflowInput{WorkflowID: id})
+			if ok || !hasCode(err, turbine.ErrWorkflowActive) {
+				t.Fatalf("delete %s = %v, %v, want false, ErrWorkflowActive", id, ok, err)
+			}
+			if !exists(t, db, id) {
+				t.Fatalf("active workflow %s was deleted", id)
+			}
+		}
+	},
+	"terminal workflow is deleted with its dependents": func(t *testing.T, db turbine.SystemDatabase) {
+		for _, id := range []string{"wf-1", "wf-2"} {
+			insert(t, db, status(id))
+			recordStep(t, db, id, 1, "s", ptr(`1`))
+			if err := db.SetEvent(ctx, turbine.SetEventInput{WorkflowUUID: id, Key: "k", Value: ptr(`"v"`)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Send(ctx, turbine.SendInput{DestinationUUID: id, Topic: "t", Message: ptr(`1`)}); err != nil {
+				t.Fatal(err)
+			}
+			complete(t, db, id, turbine.StatusSuccess, nil, nil)
+		}
+		ok, err := db.DeleteWorkflow(ctx, turbine.DeleteWorkflowInput{WorkflowID: "wf-1"})
+		if !ok || err != nil {
+			t.Fatalf("delete = %v, %v, want true, nil", ok, err)
+		}
+		if exists(t, db, "wf-1") {
+			t.Fatal("workflow still exists")
+		}
+		if steps, _ := db.GetWorkflowSteps(ctx, turbine.GetWorkflowStepsInput{WorkflowID: "wf-1"}); len(steps) != 0 {
+			t.Fatalf("steps left: %d", len(steps))
+		}
+		if ev, _ := db.GetEvent(ctx, turbine.GetEventInput{TargetWorkflowUUID: "wf-1", Key: "k"}); ev != nil {
+			t.Fatal("event left")
+		}
+		if msg, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"}); msg != nil {
+			t.Fatal("notification left")
+		}
+
+		// The other workflow and its dependents are untouched.
+		if !exists(t, db, "wf-2") {
+			t.Fatal("other workflow was deleted")
+		}
+		if steps, _ := db.GetWorkflowSteps(ctx, turbine.GetWorkflowStepsInput{WorkflowID: "wf-2"}); len(steps) != 1 {
+			t.Fatalf("other workflow steps = %d, want 1", len(steps))
+		}
+		if ev, _ := db.GetEvent(ctx, turbine.GetEventInput{TargetWorkflowUUID: "wf-2", Key: "k"}); ev == nil {
+			t.Fatal("other workflow event was deleted")
+		}
+		if msg, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-2", Topic: "t"}); msg == nil {
+			t.Fatal("other workflow notification was deleted")
+		}
+
+		// Deleting twice reports missing.
+		if ok, err := db.DeleteWorkflow(ctx, turbine.DeleteWorkflowInput{WorkflowID: "wf-1"}); ok || err != nil {
+			t.Fatalf("second delete = %v, %v, want false, nil", ok, err)
+		}
+	},
+	"cancelled workflow can be deleted": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		if _, err := db.CancelWorkflow(ctx, turbine.CancelWorkflowInput{WorkflowID: "wf-1"}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.DeleteWorkflow(ctx, turbine.DeleteWorkflowInput{WorkflowID: "wf-1"}); !ok || err != nil {
+			t.Fatalf("delete = %v, %v, want true, nil", ok, err)
 		}
 	},
 }

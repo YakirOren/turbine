@@ -20,6 +20,7 @@ const (
 	ErrDeadLetter
 	ErrMaxRetries
 	ErrDeduplicated
+	ErrWorkflowActive
 )
 
 // Error is the unified error type for all Turbine operations.
@@ -66,6 +67,13 @@ func NewErrWorkflowConflict(workflowID, message string) *Error {
 // exist (see the method docs for which operations).
 func NewErrWorkflowNotFound(workflowID string) *Error {
 	return &Error{Message: fmt.Sprintf("workflow %s does not exist", workflowID), Code: ErrWorkflowNotFound, WorkflowID: workflowID}
+}
+
+// NewErrWorkflowActive returns the ErrWorkflowActive error. SystemDatabase
+// implementations return it from DeleteWorkflow when the workflow is still
+// PENDING or ENQUEUED and so cannot be deleted before it is cancelled.
+func NewErrWorkflowActive(workflowID string) *Error {
+	return &Error{Message: fmt.Sprintf("workflow %s is still active (PENDING or ENQUEUED); cancel it before deleting", workflowID), Code: ErrWorkflowActive, WorkflowID: workflowID}
 }
 
 func newErrRegistrationConflict(name string) *Error {

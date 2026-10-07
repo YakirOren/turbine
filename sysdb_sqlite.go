@@ -1447,6 +1447,48 @@ func (s *sqliteSysDB) GarbageCollectWorkflows(ctx context.Context, input Garbage
 	return nil
 }
 
+func (s *sqliteSysDB) DeleteWorkflow(ctx context.Context, input DeleteWorkflowInput) (bool, error) {
+	params := dbx.Params{"id": input.WorkflowID}
+	var deleted bool
+	err := s.app.RunInTransaction(func(txApp core.App) error {
+		var status string
+		err := txApp.DB().NewQuery(`SELECT status FROM pt_workflow_status WHERE id = {:id}`).Bind(params).Row(&status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to load workflow: %w", err)
+		}
+		if StatusType(status) == StatusPending || StatusType(status) == StatusEnqueued {
+			return NewErrWorkflowActive(input.WorkflowID)
+		}
+
+		// Raw SQL bypasses PocketBase's cascade logic, so delete dependents first.
+		for _, rel := range []struct{ name, fk string }{
+			{collectionOperationOutputs, "workflow_id"},
+			{collectionNotifications, "destination_id"},
+			{collectionWorkflowEvents, "workflow_id"},
+			{collectionWorkflowEventsHist, "workflow_id"},
+			{collectionProducts, "workflow_id"},
+		} {
+			if _, err := txApp.DB().NewQuery(
+				fmt.Sprintf("DELETE FROM %s WHERE %s = {:id}", rel.name, rel.fk),
+			).Bind(params).Execute(); err != nil {
+				return fmt.Errorf("failed to delete %s of workflow: %w", rel.name, err)
+			}
+		}
+		if _, err := txApp.DB().NewQuery(`DELETE FROM pt_workflow_status WHERE id = {:id}`).Bind(params).Execute(); err != nil {
+			return fmt.Errorf("failed to delete workflow: %w", err)
+		}
+		deleted = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return deleted, nil
+}
+
 func (s *sqliteSysDB) SetKV(ctx context.Context, input SetKVInput) error {
 	// A nil Schema keeps the stored one, "" clears it (NULL).
 	var schema any
