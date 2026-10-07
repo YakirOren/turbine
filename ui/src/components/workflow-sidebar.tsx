@@ -1,4 +1,4 @@
-import { useShow, useList, useInvalidate } from "@refinedev/core";
+import { useShow, useList, useInvalidate, useDelete } from "@refinedev/core";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -184,11 +184,12 @@ export function WorkflowSidebar({
   onTagClick?: (tag: string) => void;
 }) {
   const navigate = useNavigate();
+  const { mutate: deleteWorkflow } = useDelete();
 
   const { query } = useShow({
     resource: "pt_workflow_status",
     id: workflowId ?? "",
-    liveMode: "auto",
+    liveMode: "off",
     queryOptions: { enabled: !!workflowId, refetchInterval: 5000 },
   });
   const record = query?.data?.data as Record<string, unknown> | undefined;
@@ -198,7 +199,7 @@ export function WorkflowSidebar({
     filters: [
       { field: "parent_workflow_id", operator: "eq", value: workflowId ?? "" },
     ],
-    liveMode: "auto",
+    liveMode: "off",
     queryOptions: { enabled: !!workflowId, refetchInterval: 5000 },
     pagination: { pageSize: 50 },
   });
@@ -305,14 +306,16 @@ export function WorkflowSidebar({
                       <AlertDialogAction
                         variant="destructive"
                         onClick={() =>
-                          pbClient
-                            .collection("pt_workflow_status")
-                            .delete(workflowId!)
-                            .then(() => {
-                              toast.success("Workflow deleted");
-                              onClose();
-                            })
-                            .catch(() => toast.error("Failed to delete workflow"))
+                          deleteWorkflow(
+                            { resource: "pt_workflow_status", id: workflowId! },
+                            {
+                              onSuccess: () => {
+                                toast.success("Workflow deleted");
+                                onClose();
+                              },
+                              onError: () => toast.error("Failed to delete workflow"),
+                            },
+                          )
                         }
                       >
                         Delete

@@ -150,7 +150,7 @@ function StepFlowContent({ workflowId }: { workflowId: string }) {
     const { getNodes, fitView } = useReactFlow();
     const { query } = useShow({
         resource: "pt_workflow_status",
-        liveMode: "auto",
+        liveMode: "off",
         id: workflowId,
         queryOptions: {
             refetchInterval: (q) => {

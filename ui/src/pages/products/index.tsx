@@ -88,6 +88,7 @@ export function ProductList() {
     resource: "pt_workflow_status",
     filters: workflowIds.length > 0 ? [{ field: "id", operator: "in", value: workflowIds }] : [],
     pagination: { mode: "off" },
+    liveMode: "off",
     queryOptions: { enabled: workflowIds.length > 0 },
   });
 

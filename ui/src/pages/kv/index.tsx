@@ -1,8 +1,7 @@
 import { useState, useMemo, useId } from "react";
-import { useList, useInvalidate } from "@refinedev/core";
+import { useCreate, useDelete, useInvalidate, useList, useUpdate } from "@refinedev/core";
 import { useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
-import { pbClient } from "@/providers/pocketbase";
 import { Database, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -81,7 +80,12 @@ export function KVList() {
   const { result, query: kvQuery } = useList<KVRecord>({
     resource: "pt_kv",
     pagination: { mode: "off" },
+    liveMode: "off",
+    queryOptions: { refetchInterval: 5000 },
   });
+  const { mutateAsync: createKV } = useCreate();
+  const { mutateAsync: updateKV } = useUpdate();
+  const { mutateAsync: deleteKV } = useDelete();
 
   const records = result.data ?? [];
   const isLoading = kvQuery.isLoading && records.length === 0;
@@ -165,13 +169,12 @@ export function KVList() {
       const body: Record<string, unknown> = {
         value: parsed,
         schema: schemaToSave,
-        updated_at_epoch_ms: Date.now(),
       };
 
       if (editRecord) {
-        await pbClient.collection("pt_kv").update(editRecord.id, body);
+        await updateKV({ resource: "pt_kv", id: editRecord.id, values: body });
       } else {
-        await pbClient.collection("pt_kv").create({ key, ...body });
+        await createKV({ resource: "pt_kv", values: { key, ...body } });
       }
     },
     onSuccess: () => {
@@ -198,7 +201,7 @@ export function KVList() {
 
   const deleteMutation = useMutation({
     mutationFn: (recordId: string) =>
-      pbClient.collection("pt_kv").delete(recordId),
+      deleteKV({ resource: "pt_kv", id: recordId }),
     onSuccess: () => {
       invalidateKV();
       toast.success("Key deleted");

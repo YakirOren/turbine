@@ -37,7 +37,7 @@ export function WorkflowTable({filters, sorters, onRowClick, selectedId}: Props)
         filters,
         sorters,
         pagination: {currentPage, pageSize},
-        liveMode: "auto",
+        liveMode: "off",
         queryOptions: {refetchInterval: 5000},
     });
 

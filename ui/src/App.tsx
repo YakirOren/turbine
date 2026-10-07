@@ -1,7 +1,7 @@
 import {Authenticated, Refine} from "@refinedev/core";
 import routerProvider, {CatchAllNavigate, NavigateToResource,} from "@refinedev/react-router";
 import {BrowserRouter, Navigate, Outlet, Route, Routes} from "react-router";
-import {pbAuthProvider, pbDataProvider, pbLiveProvider,} from "@/providers/pocketbase";
+import {pbAuthProvider, pbDataProvider, pbLiveProvider, turbineRestProvider,} from "@/providers/pocketbase";
 import {Layout} from "@/components/layout";
 import {WorkflowList} from "@/pages/workflows/list";
 import {WorkflowSteps} from "@/pages/workflows/steps";
@@ -27,14 +27,19 @@ function App() {
         <BrowserRouter basename={import.meta.env.DEV ? "/" : "/_/turbine"}>
             <Refine
                 routerProvider={routerProvider}
-                dataProvider={pbDataProvider}
+                dataProvider={{default: pbDataProvider, turbine: turbineRestProvider}}
                 authProvider={pbAuthProvider}
                 liveProvider={pbLiveProvider}
                 resources={[
                     {
                         name: "pt_workflow_status",
                         list: "/workflows",
-                        meta: {label: "Workflows"},
+                        meta: {label: "Workflows", dataProviderName: "turbine"},
+                    },
+                    {
+                        name: "pt_kv",
+                        list: "/kv",
+                        meta: {label: "KV Store", dataProviderName: "turbine"},
                     },
                 ]}
                 options={{
