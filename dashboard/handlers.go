@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/YakirOren/turbine"
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -73,18 +72,7 @@ func (h *handlers) queueStats(e *core.RequestEvent) error {
 		return e.BadRequestError("missing queue name", nil)
 	}
 
-	type stat struct {
-		Status string `db:"status"`
-		Count  int    `db:"cnt"`
-	}
-
-	var stats []stat
-	err := h.app.DB().
-		Select("status", "COUNT(*) as cnt").
-		From("pt_workflow_status").
-		Where(dbx.HashExp{"queue_name": name}).
-		GroupBy("status").
-		All(&stats)
+	stats, err := h.rt.CountWorkflows(e.Request.Context(), turbine.CountWorkflowsInput{QueueName: name})
 	if err != nil {
 		return e.InternalServerError("failed to query queue stats", err)
 	}
@@ -96,7 +84,7 @@ func (h *handlers) queueStats(e *core.RequestEvent) error {
 		"failed":    0,
 	}
 	for _, s := range stats {
-		switch turbine.StatusType(s.Status) {
+		switch s.Status {
 		case turbine.StatusEnqueued, turbine.StatusPending:
 			result["enqueued"] += s.Count
 		case turbine.StatusSuccess:
@@ -139,11 +127,11 @@ func (h *handlers) approveWorkflow(e *core.RequestEvent) error {
 	}
 
 	// Validate the workflow exists and is actually waiting for approval
-	record, err := h.app.FindRecordById("pt_workflow_status", id)
+	wf, err := h.rt.GetWorkflow(id)
 	if err != nil {
-		return e.NotFoundError("workflow not found", nil)
+		return workflowLookupError(e, err)
 	}
-	if record.GetString("app_status") != turbine.AppStatusWaitingForApproval {
+	if wf.AppStatus != turbine.AppStatusWaitingForApproval {
 		return e.BadRequestError("workflow is not waiting for approval", nil)
 	}
 
@@ -233,31 +221,20 @@ func (h *handlers) calendarStats(e *core.RequestEvent) error {
 	status := q.Get("status")
 	tag := q.Get("tag")
 
-	type bucketStat struct {
-		Bucket int64  `db:"bucket" json:"bucket"`
-		Status string `db:"status" json:"status"`
-		Count  int    `db:"cnt" json:"count"`
+	input := turbine.CountWorkflowsInput{
+		CreatedFrom: fromMs,
+		CreatedTo:   toMs,
+		BucketMs:    bucketMs,
+		Tag:         tag,
 	}
-
-	qb := h.app.DB().
-		Select("(created_at_epoch_ms / {:bucket}) * {:bucket} as bucket", "status", "COUNT(*) as cnt").
-		From("pt_workflow_status").
-		Where(dbx.NewExp("created_at_epoch_ms >= {:from} AND created_at_epoch_ms < {:to}", dbx.Params{"from": fromMs, "to": toMs})).
-		GroupBy("bucket", "status").
-		OrderBy("bucket ASC")
-
 	if name != "" {
-		qb.AndWhere(dbx.HashExp{"name": name})
+		input.Names = []string{name}
 	}
 	if status != "" {
-		qb.AndWhere(dbx.HashExp{"status": status})
-	}
-	if tag != "" {
-		qb.AndWhere(dbx.Like("tags", tag))
+		input.Statuses = []turbine.StatusType{turbine.StatusType(status)}
 	}
 
-	var stats []bucketStat
-	err := qb.Build().Bind(dbx.Params{"bucket": bucketMs}).All(&stats)
+	stats, err := h.rt.CountWorkflows(e.Request.Context(), input)
 	if err != nil {
 		return e.InternalServerError("failed to query calendar stats", err)
 	}
@@ -276,7 +253,7 @@ func (h *handlers) calendarStats(e *core.RequestEvent) error {
 			b = &bucketResult{Time: s.Bucket}
 			bucketMap[s.Bucket] = b
 		}
-		switch turbine.StatusType(s.Status) {
+		switch s.Status {
 		case turbine.StatusSuccess:
 			b.Success += s.Count
 		case turbine.StatusError, turbine.StatusMaxRecoveryAttemptsExceeded:

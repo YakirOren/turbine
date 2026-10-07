@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/YakirOren/turbine"
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -34,13 +33,13 @@ type stepsTreeResponse struct {
 }
 
 type stepRow struct {
-	FunctionID      int     `db:"function_id"`
-	FunctionName    string  `db:"function_name"`
-	Output          *string `db:"output"`
-	Error           *string `db:"error"`
-	ChildWorkflowID *string `db:"child_workflow_id"`
-	StartedAtMs     int64   `db:"started_at_epoch_ms"`
-	EndedAtMs       int64   `db:"ended_at_epoch_ms"`
+	FunctionID      int
+	FunctionName    string
+	Output          *string
+	Error           *string
+	ChildWorkflowID *string
+	StartedAtMs     int64
+	EndedAtMs       int64
 }
 
 func (h *handlers) stepsTree(e *core.RequestEvent) error {
@@ -49,24 +48,32 @@ func (h *handlers) stepsTree(e *core.RequestEvent) error {
 		return e.BadRequestError("missing workflow id", nil)
 	}
 
-	record, err := h.app.FindRecordById("pt_workflow_status", workflowID)
+	wf, err := h.rt.GetWorkflow(workflowID)
 	if err != nil {
-		return e.NotFoundError("workflow not found", nil)
+		return workflowLookupError(e, err)
 	}
-	workflowStatus := record.GetString("status")
+	workflowStatus := string(wf.Status)
 
-	var steps []stepRow
-	err = h.app.DB().
-		Select("function_id", "function_name", "output", "error", "child_workflow_id", "started_at_epoch_ms", "ended_at_epoch_ms").
-		From("pt_operation_outputs").
-		Where(dbx.HashExp{"workflow_id": workflowID}).
-		OrderBy("function_id ASC").
-		All(&steps)
+	infos, err := h.rt.Steps(workflowID)
 	if err != nil {
 		return e.InternalServerError("failed to query workflow steps", err)
 	}
+	steps := make([]stepRow, len(infos))
+	for i, info := range infos {
+		steps[i] = stepRow{
+			FunctionID:   info.FunctionID,
+			FunctionName: info.FunctionName,
+			Output:       &infos[i].Output,
+			Error:        &infos[i].Error,
+			StartedAtMs:  info.StartedAt,
+			EndedAtMs:    info.EndedAt,
+		}
+		if info.ChildWorkflowID != "" {
+			steps[i].ChildWorkflowID = &infos[i].ChildWorkflowID
+		}
+	}
 
-	appStatus := record.GetString("app_status")
+	appStatus := wf.AppStatus
 	nodes, edges := buildStepsTree(steps, workflowStatus, appStatus)
 
 	return e.JSON(http.StatusOK, stepsTreeResponse{

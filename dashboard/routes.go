@@ -12,6 +12,13 @@ func registerRoutes(se *core.ServeEvent, rt *turbine.Runtime) {
 	apiGroup := se.Router.Group("/api/pt")
 	apiGroup.Bind(apis.RequireSuperuserAuth())
 
+	apiGroup.GET("/workflows", h.listWorkflows)
+	apiGroup.GET("/workflows/{id}", h.getWorkflow)
+	apiGroup.GET("/kv", h.listKV)
+	apiGroup.POST("/kv", h.createKV)
+	apiGroup.GET("/kv/{id}", h.getKV)
+	apiGroup.PATCH("/kv/{id}", h.updateKV)
+	apiGroup.DELETE("/kv/{id}", h.deleteKV)
 	apiGroup.POST("/workflows/{id}/cancel", h.cancelWorkflow)
 	apiGroup.POST("/workflows/{id}/resume", h.resumeWorkflow)
 	apiGroup.GET("/workflows/{id}/steps-tree", h.stepsTree)
