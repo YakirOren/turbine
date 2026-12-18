@@ -1314,18 +1314,22 @@ func (s *sqliteSysDB) scanDequeuedWorkflows(q *dbx.Query) ([]DequeuedWorkflow, e
 	return workflows, nil
 }
 
-func (s *sqliteSysDB) ClearQueueAssignment(ctx context.Context, workflowID string) (bool, error) {
+func (s *sqliteSysDB) ClearQueueAssignment(ctx context.Context, workflowID, executorID string) (bool, error) {
 	var changed bool
+	queueName := ptInternalQueueName
 	err := s.app.RunInTransaction(func(txApp core.App) error {
 		record, err := txApp.FindRecordById(collectionStatus, workflowID)
 		if err != nil {
 			return err
 		}
-		if record.GetString("status") != string(StatusPending) {
+		if record.GetString("status") != string(StatusPending) || record.GetString("executor_id") != executorID {
 			return nil
 		}
+		if q := record.GetString("queue_name"); q != "" {
+			queueName = q
+		}
 		record.Set("status", string(StatusEnqueued))
-		record.Set("queue_name", ptInternalQueueName)
+		record.Set("queue_name", queueName)
 		record.Set("updated_at_epoch_ms", time.Now().UnixMilli())
 		if err := txApp.SaveNoValidate(record); err != nil {
 			return err
@@ -1338,7 +1342,7 @@ func (s *sqliteSysDB) ClearQueueAssignment(ctx context.Context, workflowID strin
 	}
 
 	if changed {
-		s.eventBus.Notify("queue::" + ptInternalQueueName)
+		s.eventBus.Notify("queue::" + queueName)
 	}
 	return changed, nil
 }

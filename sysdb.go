@@ -6,10 +6,10 @@ import (
 )
 
 // InternalQueueName is the name of the built-in queue that Turbine uses for
-// workflows that are resumed, forked, or whose queue assignment is cleared on
-// recovery. SystemDatabase implementations must use this exact value when the
-// contract below says "the internal queue" (ResumeWorkflow, ForkWorkflow,
-// ClearQueueAssignment) and must emit the "queue" notification for it.
+// workflows that are resumed or forked. SystemDatabase implementations must use
+// this exact value when the contract below says "the internal queue"
+// (ResumeWorkflow, ForkWorkflow, and ClearQueueAssignment only for a row with
+// an empty queue_name) and must emit the "queue" notification for it.
 const InternalQueueName = ptInternalQueueName
 
 // DefaultDequeueLimit is the batch size DequeueWorkflows must use when
@@ -455,13 +455,26 @@ type SystemDatabase interface {
 
 	// ClearQueueAssignment is used by recovery for workflows found PENDING
 	// that belong to a queue: it puts a workflow whose current status is
-	// StatusPending back to StatusEnqueued on InternalQueueName and sets
-	// updated_at = now. It returns true when the row was changed and false
-	// (nil error) when its status was anything other than StatusPending. A
-	// missing workflow returns a non-nil wrapped error. On a change it fires
-	// the "queue" notification for InternalQueueName. The check and the
-	// update must be atomic.
-	ClearQueueAssignment(ctx context.Context, workflowID string) (bool, error)
+	// StatusPending AND whose executor_id equals executorID back to
+	// StatusEnqueued and sets updated_at = now. The queue_name is preserved,
+	// so only runtimes that serve the original queue can claim the workflow
+	// again (a queue may be served by a subset of the runtimes, for example
+	// because only they hold a required client); it falls back to
+	// InternalQueueName only when the stored queue_name is empty. executor_id
+	// is left untouched: the next dequeue overwrites it.
+	//
+	// executorID is the executor the caller saw owning the workflow when it
+	// listed it. The condition makes the clear safe against concurrent
+	// callers: once a first caller re-enqueued the workflow and another
+	// executor dequeued it, a late second caller (still holding the stale
+	// executor) changes nothing, so the workflow never runs twice.
+	//
+	// It returns true when the row was changed and false (nil error) when its
+	// status was anything other than StatusPending or its executor_id differs
+	// from executorID. A missing workflow returns a non-nil wrapped error. On
+	// a change it fires the "queue" notification for the row's resulting
+	// queue_name. The check and the update must be atomic.
+	ClearQueueAssignment(ctx context.Context, workflowID, executorID string) (bool, error)
 
 	// GetQueuePartitions returns the distinct, non-empty queue_partition_key
 	// values among all workflow rows (any status) whose queue_name equals

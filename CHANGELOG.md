@@ -4,6 +4,34 @@ Changes of this fork (`github.com/dilsonjlrjr/turbine`) on top of the upstream
 `github.com/YakirOren/turbine` releases. The module path stays
 `github.com/YakirOren/turbine`; consume the fork with a `replace` directive.
 
+## Unreleased (feature/export-recovery): recovery of other executors
+
+### Changed (breaking for `SystemDatabase` implementers)
+- `SystemDatabase.ClearQueueAssignment(ctx, workflowID, executorID)` now takes the executor the
+  caller saw owning the workflow and only changes a row that is `PENDING` AND owned by that
+  executor (atomic). Fixes a race where two recoverers (or a recoverer plus a restarted pod with
+  the same ID) re-enqueued the same workflow twice and two workers ran it in parallel. Startup
+  recovery passes its own executor ID; `RecoverPending` passes each listed workflow's executor.
+- `ClearQueueAssignment` keeps the original `queue_name` (status goes back to `ENQUEUED`, the
+  original queue is notified) instead of moving the workflow to `_pt_internal_queue`. The internal
+  queue is listened to by every runtime regardless of its `listen` filter, so a recovered workflow
+  could be claimed by a runtime that does not serve its queue (for example one without the client
+  the workflow needs). It falls back to the internal queue only when `queue_name` is empty. This
+  changes the startup recovery too: recovered queued workflows now return to their own queue.
+- `RecoverPending` honors cancellation of the caller's context during list/clear (combined with the
+  runtime's context), and a workflow that fails to start is logged and skipped instead of aborting
+  the loop and discarding the handles already collected.
+
+### Added
+- `(*Runtime).RecoverPending(ctx, executorIDs ...string) ([]Handle[any], error)`: resumes the
+  `PENDING` workflows of executors that are gone, using the same logic as the startup recovery
+  (queued workflows go back to `ENQUEUED`, workflows without a queue are re-executed locally).
+  Ignores the runtime's own executor ID, empty and repeated IDs; with no ID left it resumes nothing
+  (it never means "all executors"). Returns the new exported `ErrNotLaunched` before `Launch` and
+  after `Shutdown`. Queued workflows are safe against concurrent callers (the clear is an atomic
+  conditional update); workflows without a queue are not guarded by the `SystemDatabase` contract,
+  so serialize callers. Startup behavior is unchanged.
+
 ## Unreleased (feature/base-v0.4.0): fork rebased on upstream v0.4.0
 
 Base: upstream `v0.4.0` (`f3f2c02`). Upstream brings durable `Sleep`, `SleepUntil` and a `Recv` that

@@ -1303,25 +1303,47 @@ var queueTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		if got := dequeue(t, db, turbine.DequeueWorkflowsInput{QueueName: "q"}); len(got) != 1 {
 			t.Fatal("expected to claim the row")
 		}
-		ch := db.WaitForEnqueue(ctx, turbine.InternalQueueName)
-		changed, err := db.ClearQueueAssignment(ctx, "wf-1")
+		owner := get(t, db, "wf-1").ExecutorID
+		if owner == "" {
+			t.Fatal("dequeue must record the claiming executor")
+		}
+		// Another executor than the owner: nothing to do, row untouched.
+		if changed, err := db.ClearQueueAssignment(ctx, "wf-1", owner+"-other"); err != nil || changed {
+			t.Fatalf("clear by other executor = %v, %v, want false, nil", changed, err)
+		}
+		if got := get(t, db, "wf-1"); got.Status != turbine.StatusPending || got.QueueName != "q" {
+			t.Fatalf("stored after foreign clear = %+v", got)
+		}
+		ch := db.WaitForEnqueue(ctx, "q")
+		changed, err := db.ClearQueueAssignment(ctx, "wf-1", owner)
 		if err != nil || !changed {
 			t.Fatalf("clear = %v, %v", changed, err)
 		}
 		got := get(t, db, "wf-1")
-		if got.Status != turbine.StatusEnqueued || got.QueueName != turbine.InternalQueueName {
-			t.Fatalf("stored = %+v", got)
+		if got.Status != turbine.StatusEnqueued || got.QueueName != "q" {
+			t.Fatalf("stored = %+v, want ENQUEUED on the original queue", got)
 		}
 		select {
 		case <-ch:
 		case <-time.After(5 * time.Second):
-			t.Fatal("internal queue waiter not notified")
+			t.Fatal("original queue waiter not notified")
 		}
 		// No longer PENDING: nothing to do.
-		if changed, err := db.ClearQueueAssignment(ctx, "wf-1"); err != nil || changed {
+		if changed, err := db.ClearQueueAssignment(ctx, "wf-1", owner); err != nil || changed {
 			t.Fatalf("second clear = %v, %v, want false, nil", changed, err)
 		}
-		if _, err := db.ClearQueueAssignment(ctx, "nope"); err == nil {
+		// Stale caller: another executor re-dequeued the workflow in between.
+		again := dequeue(t, db, turbine.DequeueWorkflowsInput{QueueName: "q", ExecutorID: "exec-new"})
+		if len(again) != 1 {
+			t.Fatalf("re-dequeue claimed %d rows, want 1", len(again))
+		}
+		if changed, err := db.ClearQueueAssignment(ctx, "wf-1", owner); err != nil || changed {
+			t.Fatalf("stale clear = %v, %v, want false, nil", changed, err)
+		}
+		if got := get(t, db, "wf-1"); got.Status != turbine.StatusPending || got.ExecutorID != "exec-new" {
+			t.Fatalf("stored after stale clear = %+v", got)
+		}
+		if _, err := db.ClearQueueAssignment(ctx, "nope", owner); err == nil {
 			t.Fatal("missing workflow must return an error")
 		}
 	},

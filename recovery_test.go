@@ -247,3 +247,94 @@ func (s *RecoverySuite) TestRecvClearsRecoveringWhenLive() {
 		s.Equal("got-hi", s.status("recv-recovering").AppStatus, "app status should be set after a live Recv")
 	})
 }
+
+// launchAs starts a runtime with the given executor ID on the suite's app,
+// replacing the previous one.
+func (s *RecoverySuite) launchAs(executorID string, wf Workflow[string, string], queues ...string) {
+	s.rt = NewRuntime(s.app, Config{ShutdownTimeout: s.shutdownTimeout, ExecutorID: executorID})
+	Register(s.rt, wf)
+	for _, q := range queues {
+		s.rt.Queue(q)
+	}
+	s.Require().NoError(s.rt.Launch())
+}
+
+func (s *RecoverySuite) sleeper() Workflow[string, string] {
+	return func(ctx Context, _ string) (string, error) {
+		if err := Sleep(ctx, time.Hour); err != nil {
+			return "", err
+		}
+		return "done", nil
+	}
+}
+
+func (s *RecoverySuite) TestRecoverPendingNotLaunched() {
+	s.bubble(func() {
+		rt := NewRuntime(s.app, Config{ExecutorID: "b"})
+		_, err := rt.RecoverPending(context.Background(), "a")
+		s.ErrorIs(err, ErrNotLaunched)
+	})
+}
+
+func (s *RecoverySuite) TestRecoverPendingNoQueueRunsLocally() {
+	wf := s.sleeper()
+	s.bubble(func() {
+		s.launchAs("exec-a", wf)
+		s.start(wf, "orphan-plain")
+		s.parkedAt("orphan-plain", "pt.sleep")
+		s.rt.Shutdown()
+
+		s.launchAs("exec-b", wf)
+		s.Equal("exec-a", s.status("orphan-plain").ExecutorID, "startup recovery must not touch other executors")
+
+		handles, err := s.rt.RecoverPending(context.Background(), "exec-a")
+		s.Require().NoError(err)
+		s.Len(handles, 1)
+		s.Equal("done", s.result("orphan-plain"))
+		s.Equal("exec-b", s.status("orphan-plain").ExecutorID)
+	})
+}
+
+func (s *RecoverySuite) TestRecoverPendingQueuedClearsAssignment() {
+	wf := s.sleeper()
+	s.bubble(func() {
+		s.launchAs("exec-a", wf, "q")
+		_, err := Run(s.rt, wf, "", WithID("orphan-queued"), WithQueue("q"))
+		s.Require().NoError(err)
+		s.parkedAt("orphan-queued", "pt.sleep")
+		s.Equal(StatusPending, s.status("orphan-queued").Status)
+		s.rt.Shutdown()
+
+		s.launchAs("exec-b", wf, "q")
+		s.Equal(StatusPending, s.status("orphan-queued").Status)
+
+		handles, err := s.rt.RecoverPending(context.Background(), "exec-a")
+		s.Require().NoError(err)
+		s.Len(handles, 1)
+
+		// A second caller finds nothing left: the clear is conditional.
+		again, err := s.rt.RecoverPending(context.Background(), "exec-a")
+		s.Require().NoError(err)
+		s.Empty(again)
+
+		s.Equal("done", s.result("orphan-queued"))
+		s.Equal("exec-b", s.status("orphan-queued").ExecutorID)
+	})
+}
+
+func (s *RecoverySuite) TestRecoverPendingIgnoresOwnAndEmptyIDs() {
+	wf := s.sleeper()
+	s.bubble(func() {
+		s.launchAs("exec-a", wf)
+		s.start(wf, "mine")
+		s.parkedAt("mine", "pt.sleep")
+
+		handles, err := s.rt.RecoverPending(context.Background(), "exec-a", "")
+		s.Require().NoError(err)
+		s.Empty(handles)
+		handles, err = s.rt.RecoverPending(context.Background())
+		s.Require().NoError(err)
+		s.Empty(handles, "no IDs must not mean all executors")
+		s.Equal(StatusPending, s.status("mine").Status)
+	})
+}
