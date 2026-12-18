@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,9 @@ func RunSuite(t *testing.T, newDB func(t *testing.T) turbine.SystemDatabase) {
 		{"CancelResumeFork", lifecycleTests},
 		{"Steps", stepTests},
 		{"Messaging", messagingTests},
+		{"DurableRecv", durableRecvTests},
+		{"StepEnd", stepEndTests},
+		{"RecoveryAttempts", recoveryAttemptTests},
 		{"Events", eventTests},
 		{"Queue", queueTests},
 		{"AppStatus", appStatusTests},
@@ -827,23 +831,26 @@ var stepTests = map[string]func(*testing.T, turbine.SystemDatabase){
 
 var messagingTests = map[string]func(*testing.T, turbine.SystemDatabase){
 	"send and recv in order": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
 		for _, m := range []string{`"a"`, `"b"`} {
 			if err := db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(m)}); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
-		for _, want := range []string{`"a"`, `"b"`} {
-			got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"})
+		for i, want := range []string{`"a"`, `"b"`} {
+			got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: i + 1, Topic: "t"})
 			if err != nil || got == nil || *got != want {
 				t.Fatalf("recv = %v, %v, want %s", got, err, want)
 			}
 		}
-		if got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"}); err != nil || got != nil {
+		if got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 3, Topic: "t"}); err != nil || got != nil {
 			t.Fatalf("recv on empty mailbox = %v, %v, want nil, nil", got, err)
 		}
 	},
 	"topics and destinations are isolated": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		insert(t, db, status("wf-2"))
 		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`1`)})
 		for _, in := range []turbine.RecvInput{
 			{WorkflowUUID: "wf-1", Topic: "other"},
@@ -854,14 +861,16 @@ var messagingTests = map[string]func(*testing.T, turbine.SystemDatabase){
 			}
 		}
 	},
-	"empty message is a message": func(t *testing.T, db turbine.SystemDatabase) {
-		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr("")})
-		got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"})
-		if err != nil || got == nil || *got != "" {
-			t.Fatalf("recv = %v, %v, want empty string", got, err)
+	"nil message is received as JSON null": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t"})
+		got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"})
+		if err != nil || got == nil || *got != "null" {
+			t.Fatalf("recv = %v, %v, want null", got, err)
 		}
 	},
 	"recv timeout": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
 		start := time.Now()
 		got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t", Timeout: 200 * time.Millisecond})
 		if err != nil || got != nil {
@@ -872,6 +881,7 @@ var messagingTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		}
 	},
 	"recv blocks until a message arrives": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
 		var got *string
 		var err error
 		done := await(func() {
@@ -887,6 +897,7 @@ var messagingTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		}
 	},
 	"recv honors context": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
 		c, cancel := context.WithCancel(ctx)
 		var got *string
 		var err error
@@ -901,31 +912,33 @@ var messagingTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		}
 	},
 	"producer key makes send idempotent": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
 		in := turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`"once"`), ProducerWorkflow: "producer", ProducerStepID: 4}
 		for range 3 {
 			if err := db.Send(ctx, in); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"}); got == nil || *got != `"once"` {
+		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"}); got == nil || *got != `"once"` {
 			t.Fatalf("first recv = %v", got)
 		}
-		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"}); got != nil {
+		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 2, Topic: "t"}); got != nil {
 			t.Fatalf("second recv = %v, want nil: duplicate producer key must not deliver twice", *got)
 		}
 		in.ProducerStepID = 5
 		_ = db.Send(ctx, in)
-		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"}); got == nil {
+		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 3, Topic: "t"}); got == nil {
 			t.Fatal("a different producer step must deliver")
 		}
 	},
 	"without producer every send delivers": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
 		for range 3 {
 			_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`1`)})
 		}
 		n := 0
 		for {
-			got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"})
+			got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: n + 1, Topic: "t"})
 			if got == nil {
 				break
 			}
@@ -936,6 +949,7 @@ var messagingTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		}
 	},
 	"each message goes to exactly one receiver": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
 		const messages = 20
 		for i := range messages {
 			_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(fmt.Sprintf("%d", i))})
@@ -943,12 +957,14 @@ var messagingTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		var mu sync.Mutex
 		seen := map[string]int{}
 		var wg sync.WaitGroup
+		var step atomic.Int64
 		for range 4 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				for {
-					got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"})
+					fn := int(step.Add(1))
+					got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: fn, Topic: "t"})
 					if err != nil || got == nil {
 						return
 					}
@@ -2093,6 +2109,356 @@ var countTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		got := countMap(counts(t, db, turbine.CountWorkflowsInput{QueueName: "q"}))
 		if got[turbine.StatusEnqueued] != 1 || got[turbine.StatusPending] != 1 || len(got) != 2 {
 			t.Fatalf("counts = %v", got)
+		}
+	},
+}
+
+// recvStep reads the checkpoint of a recv step: nil when the step is not
+// completed, else its output (empty = timeout).
+func recvStep(t *testing.T, db turbine.SystemDatabase, wf string, fn int) *string {
+	t.Helper()
+	rec, err := db.CheckOperationExecution(ctx, turbine.CheckOperationExecutionInput{WorkflowUUID: wf, FunctionID: fn})
+	if err != nil {
+		t.Fatalf("CheckOperationExecution(%s, %d): %v", wf, fn, err)
+	}
+	if rec == nil {
+		return nil
+	}
+	if rec.Output == nil {
+		return ptr("")
+	}
+	return rec.Output
+}
+
+func stepRecord(t *testing.T, db turbine.SystemDatabase, wf string, fn int) turbine.StepRecord {
+	t.Helper()
+	steps, err := db.GetWorkflowSteps(ctx, turbine.GetWorkflowStepsInput{WorkflowID: wf})
+	if err != nil {
+		t.Fatalf("GetWorkflowSteps(%s): %v", wf, err)
+	}
+	for _, s := range steps {
+		if s.FunctionID == fn {
+			return s
+		}
+	}
+	t.Fatalf("workflow %s has no step %d", wf, fn)
+	return turbine.StepRecord{}
+}
+
+func deref(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// durableRecvTests cover the guarantees of the durable Recv: the consumed
+// message and the step checkpoint are written together, a timeout is
+// checkpointed, and an interrupted wait resumes with only the time left.
+var durableRecvTests = map[string]func(*testing.T, turbine.SystemDatabase){
+	"recv consumes the message and checkpoints it under the step id": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`"a"`)})
+		got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"})
+		if err != nil || got == nil || *got != `"a"` {
+			t.Fatalf("Recv = %v, %v, want \"a\"", got, err)
+		}
+		if cp := recvStep(t, db, "wf-1", 1); cp == nil || *cp != `"a"` {
+			t.Fatalf("checkpoint = %v, want \"a\"", cp)
+		}
+		if name := stepRecord(t, db, "wf-1", 1).FunctionName; name != "pt.recv" {
+			t.Fatalf("function name = %q, want pt.recv", name)
+		}
+		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 2, Topic: "t"}); got != nil {
+			t.Fatalf("message must be consumed, next recv got %q", *got)
+		}
+	},
+	"checkpoint replays the message and leaves later messages queued": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		for _, m := range []string{`"a"`, `"b"`} {
+			_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(m)})
+			time.Sleep(2 * time.Millisecond)
+		}
+		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"}); got == nil || *got != `"a"` {
+			t.Fatalf("first = %v", got)
+		}
+		// The runtime replays from the checkpoint; reading it twice must not
+		// touch the mailbox.
+		for range 2 {
+			if cp := recvStep(t, db, "wf-1", 1); cp == nil || *cp != `"a"` {
+				t.Fatalf("replay = %v, want \"a\"", cp)
+			}
+		}
+		if next, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 2, Topic: "t"}); err != nil || next == nil || *next != `"b"` {
+			t.Fatalf("next step = %v, %v, want \"b\"", next, err)
+		}
+	},
+	"timeout is checkpointed as empty output and a late message goes to the next step": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 100 * time.Millisecond})
+		if err != nil || got != nil {
+			t.Fatalf("Recv = %v, %v, want nil, nil", got, err)
+		}
+		if cp := recvStep(t, db, "wf-1", 1); cp == nil || *cp != "" {
+			t.Fatalf("timeout checkpoint = %v, want empty output", cp)
+		}
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`"late"`)})
+		if cp := recvStep(t, db, "wf-1", 1); cp == nil || *cp != "" {
+			t.Fatalf("timeout checkpoint changed to %v", cp)
+		}
+		if got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 2, Topic: "t"}); err != nil || got == nil || *got != `"late"` {
+			t.Fatalf("next step = %v, %v, want the late message", got, err)
+		}
+	},
+	"timeout <= 0 checks once and checkpoints the timeout": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		start := time.Now()
+		if got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"}); err != nil || got != nil {
+			t.Fatalf("Recv = %v, %v, want nil, nil", got, err)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatal("Recv with no timeout must not wait")
+		}
+		if cp := recvStep(t, db, "wf-1", 1); cp == nil || *cp != "" {
+			t.Fatalf("checkpoint = %v, want empty output", cp)
+		}
+	},
+	"nil message is checkpointed as null, not as a timeout": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t"})
+		if got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"}); err != nil || got == nil || *got != "null" {
+			t.Fatalf("Recv = %v, %v, want null", got, err)
+		}
+		if cp := recvStep(t, db, "wf-1", 1); cp == nil || *cp != "null" {
+			t.Fatalf("checkpoint = %v, want null", cp)
+		}
+	},
+	"cancelled wait leaves the step uncompleted": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		c, cancel := context.WithCancel(ctx)
+		var err error
+		done := await(func() {
+			_, err = db.Recv(c, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: time.Minute})
+		})
+		notDone(t, done, "Recv")
+		cancel()
+		waitDone(t, done, "Recv")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if cp := recvStep(t, db, "wf-1", 1); cp != nil {
+			t.Fatalf("cancelled wait must not checkpoint, got %q", *cp)
+		}
+	},
+	"resumed wait only waits the time left": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		in := turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 2 * time.Second}
+		c, cancel := context.WithTimeout(ctx, time.Second)
+		_, err := db.Recv(c, in)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("interrupted wait err = %v, want context.DeadlineExceeded", err)
+		}
+		start := time.Now()
+		got, err := db.Recv(ctx, in)
+		if err != nil || got != nil {
+			t.Fatalf("resumed Recv = %v, %v, want a timeout", got, err)
+		}
+		if elapsed := time.Since(start); elapsed < 500*time.Millisecond || elapsed > 1700*time.Millisecond {
+			t.Fatalf("resumed wait took %v, want about 1s (the time left)", elapsed)
+		}
+	},
+	"wait resumed after its deadline times out at once": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		in := turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 300 * time.Millisecond}
+		c, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		_, _ = db.Recv(c, in)
+		cancel()
+		time.Sleep(400 * time.Millisecond)
+		start := time.Now()
+		if got, err := db.Recv(ctx, in); err != nil || got != nil {
+			t.Fatalf("resumed Recv = %v, %v, want a timeout", got, err)
+		}
+		if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+			t.Fatalf("resumed wait took %v, want an immediate timeout", elapsed)
+		}
+		if cp := recvStep(t, db, "wf-1", 1); cp == nil || *cp != "" {
+			t.Fatalf("checkpoint = %v, want the timeout", cp)
+		}
+	},
+	"message sent while the wait was interrupted is delivered once": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		in := turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 10 * time.Second}
+		c, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		_, _ = db.Recv(c, in)
+		cancel()
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`"m"`)})
+		if got, err := db.Recv(ctx, in); err != nil || got == nil || *got != `"m"` {
+			t.Fatalf("resumed Recv = %v, %v, want \"m\"", got, err)
+		}
+		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 2, Topic: "t"}); got != nil {
+			t.Fatalf("message delivered twice: %q", *got)
+		}
+	},
+	"start of another unfinished step at the same id is not kept": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		if err := db.RecordOperationStart(ctx, turbine.RecordOperationStartInput{
+			WorkflowUUID: "wf-1", FunctionID: 1, FunctionName: "other-step",
+			StartedAt: time.Now().Add(-time.Hour).UnixMilli(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 300 * time.Millisecond}); err != nil || got != nil {
+			t.Fatalf("Recv = %v, %v, want a timeout", got, err)
+		}
+		if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
+			t.Fatalf("returned after %v, want a fresh 300ms wait", elapsed)
+		}
+	},
+	"concurrent receivers of different steps get distinct messages": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		for _, m := range []string{`"a"`, `"b"`} {
+			_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(m)})
+		}
+		var mu sync.Mutex
+		seen := map[string]bool{}
+		var wg sync.WaitGroup
+		for fid := 1; fid <= 2; fid++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got, err := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", FunctionID: fid, Topic: "t"})
+				if err != nil || got == nil {
+					t.Errorf("Recv step %d = %v, %v", fid, got, err)
+					return
+				}
+				mu.Lock()
+				seen[*got] = true
+				mu.Unlock()
+				if cp := recvStep(t, db, "wf-1", fid); cp == nil || *cp != *got {
+					t.Errorf("step %d checkpoint = %v, want %s", fid, cp, *got)
+				}
+			}()
+		}
+		wg.Wait()
+		if len(seen) != 2 {
+			t.Fatalf("receivers saw %v, want two distinct messages", seen)
+		}
+	},
+}
+
+var stepEndTests = map[string]func(*testing.T, turbine.SystemDatabase){
+	"moves the end of a completed step later": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		recordStep(t, db, "wf-1", 1, "pt.sleep", ptr(`1`))
+		ended := deref(stepRecord(t, db, "wf-1", 1).EndedAt)
+		if err := db.RecordOperationEnd(ctx, "wf-1", 1, ended+60_000); err != nil {
+			t.Fatal(err)
+		}
+		if got := deref(stepRecord(t, db, "wf-1", 1).EndedAt); got != ended+60_000 {
+			t.Fatalf("ended_at = %d, want %d", got, ended+60_000)
+		}
+	},
+	"an earlier end is ignored": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		recordStep(t, db, "wf-1", 1, "pt.sleep", ptr(`1`))
+		ended := deref(stepRecord(t, db, "wf-1", 1).EndedAt)
+		if err := db.RecordOperationEnd(ctx, "wf-1", 1, ended-60_000); err != nil {
+			t.Fatal(err)
+		}
+		if got := deref(stepRecord(t, db, "wf-1", 1).EndedAt); got != ended {
+			t.Fatalf("ended_at = %d, want unchanged %d", got, ended)
+		}
+	},
+	"an uncompleted step is left alone": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		if err := db.RecordOperationStart(ctx, turbine.RecordOperationStartInput{
+			WorkflowUUID: "wf-1", FunctionID: 1, FunctionName: "s", StartedAt: time.Now().UnixMilli(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.RecordOperationEnd(ctx, "wf-1", 1, time.Now().Add(time.Hour).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if got := deref(stepRecord(t, db, "wf-1", 1).EndedAt); got != 0 {
+			t.Fatalf("ended_at = %d, want 0", got)
+		}
+		if cp := recvStep(t, db, "wf-1", 1); cp != nil {
+			t.Fatal("step must still count as not executed")
+		}
+	},
+	"unknown step is not an error": func(t *testing.T, db turbine.SystemDatabase) {
+		if err := db.RecordOperationEnd(ctx, "nope", 1, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	},
+}
+
+func attempts(t *testing.T, db turbine.SystemDatabase, id string) int {
+	t.Helper()
+	res, err := db.InsertStatus(ctx, turbine.InsertStatusInput{Status: status(id)})
+	if err != nil {
+		t.Fatalf("InsertStatus(%s): %v", id, err)
+	}
+	return res.Attempts
+}
+
+var recoveryAttemptTests = map[string]func(*testing.T, turbine.SystemDatabase){
+	"release undoes one attempt and stops at zero": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		base := attempts(t, db, "wf-1")
+		if _, err := db.InsertStatus(ctx, turbine.InsertStatusInput{Status: status("wf-1"), IncrementAttempts: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := attempts(t, db, "wf-1"); got != base+1 {
+			t.Fatalf("attempts = %d, want %d", got, base+1)
+		}
+		if err := db.ReleaseRecoveryAttempt(ctx, "wf-1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := attempts(t, db, "wf-1"); got != base {
+			t.Fatalf("attempts after release = %d, want %d", got, base)
+		}
+		for range base + 2 {
+			if err := db.ReleaseRecoveryAttempt(ctx, "wf-1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := attempts(t, db, "wf-1"); got != 0 {
+			t.Fatalf("attempts = %d, want 0 (never negative)", got)
+		}
+	},
+	"repeated restarts do not reach the dead letter queue": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		for i := range 10 {
+			res, err := db.InsertStatus(ctx, turbine.InsertStatusInput{Status: status("wf-1"), IncrementAttempts: true, MaxRetries: 3})
+			if err != nil {
+				t.Fatalf("recovery %d: %v", i, err)
+			}
+			if res.Status != turbine.StatusPending {
+				t.Fatalf("recovery %d: status %s, want PENDING", i, res.Status)
+			}
+			if err := db.ReleaseRecoveryAttempt(ctx, "wf-1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	},
+	"only a pending workflow is released": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		_, _ = db.InsertStatus(ctx, turbine.InsertStatusInput{Status: status("wf-1"), IncrementAttempts: true})
+		complete(t, db, "wf-1", turbine.StatusSuccess, ptr(`1`), nil)
+		before := attempts(t, db, "wf-1")
+		if err := db.ReleaseRecoveryAttempt(ctx, "wf-1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := attempts(t, db, "wf-1"); got != before {
+			t.Fatalf("attempts = %d, want unchanged %d", got, before)
+		}
+	},
+	"unknown workflow is not an error": func(t *testing.T, db turbine.SystemDatabase) {
+		if err := db.ReleaseRecoveryAttempt(ctx, "nope"); err != nil {
+			t.Fatal(err)
 		}
 	},
 }

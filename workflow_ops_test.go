@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -593,4 +594,109 @@ func TestDoAsync(t *testing.T) {
 	if result != 30 {
 		t.Fatalf("expected 30, got %d", result)
 	}
+}
+
+// TestRecvIsDurableAcrossReplay checks that a replayed workflow returns the
+// checkpointed message and timeout without waiting or consuming messages that
+// arrived after the checkpoints.
+func TestRecvIsDurableAcrossReplay(t *testing.T) {
+	rt, cleanup := setupRuntime(t)
+	defer cleanup()
+
+	type outcome struct {
+		first, second string
+		gotSecond     bool
+		took          time.Duration
+	}
+	var runs atomic.Int32
+	outcomes := make(chan outcome, 4)
+	release := make(chan struct{})
+	exited := make(chan struct{})
+	myWF := func(ctx Context, _ string) (string, error) {
+		run := runs.Add(1)
+		start := time.Now()
+		first, _, err := Recv[string](ctx, "t", 5*time.Second)
+		if err != nil {
+			return "", err
+		}
+		second, gotSecond, err := Recv[string](ctx, "t", 300*time.Millisecond)
+		if err != nil {
+			return "", err
+		}
+		outcomes <- outcome{first, second, gotSecond, time.Since(start)}
+		if run == 1 {
+			// Park until the test cancels the workflow, then let the next step
+			// observe the cancellation: the run ends the way a crash would.
+			defer close(exited)
+			<-release
+			_, err := Do(ctx, func(context.Context) (string, error) { return "", nil })
+			return "", err
+		}
+		return "done", nil
+	}
+	Register(rt, myWF)
+	if err := rt.Launch(); err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Shutdown()
+
+	const wfID = "recv-durable"
+	handle, err := Run(rt, myWF, "", WithID(wfID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(msg string) {
+		t.Helper()
+		if err := rt.systemDB.Send(context.Background(), SendInput{DestinationUUID: wfID, Topic: "t", Message: &msg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(`"a"`)
+	if got := <-outcomes; got.first != "a" || got.gotSecond {
+		t.Fatalf("first run = %+v, want a and timeout", got)
+	}
+
+	if err := rt.Cancel(wfID); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, handle, StatusCancelled)
+	close(release)
+	<-exited
+	time.Sleep(100 * time.Millisecond) // let the runtime release the workflow id
+	send(`"b"`)                        // arrives after the checkpoints; a replay must not take it
+	if err := rt.Resume(wfID); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-outcomes:
+		if got.first != "a" || got.gotSecond {
+			t.Fatalf("replay = %+v, want the checkpointed a and timeout", got)
+		}
+		if got.took > 200*time.Millisecond {
+			t.Fatalf("replay took %v, must not wait for the timeouts", got.took)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("replay did not run")
+	}
+	rest, err := rt.systemDB.Recv(context.Background(), RecvInput{WorkflowUUID: wfID, FunctionID: 99, Topic: "t"})
+	if err != nil || rest == nil || *rest != `"b"` {
+		t.Fatalf("late message = %v, %v, a replay must not consume it", rest, err)
+	}
+}
+
+func waitForStatus(t *testing.T, h Handle[string], want StatusType) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st, err := h.GetStatus()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Status == want {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("workflow did not reach %s", want)
 }
