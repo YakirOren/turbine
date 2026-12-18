@@ -62,6 +62,7 @@ The SPA runs the Authorization Code + PKCE flow against RH-SSO or Keycloak and s
 - Realtime: the SSE connect (`GET /api/realtime`) is open, because `EventSource` cannot send headers and the stream carries nothing until `POST /api/realtime` sets subscriptions. That `POST` requires a valid token and is treated as a read (viewers may subscribe). `OPTIONS` (CORS preflight) is not checked either.
 - An authorized request runs as a synthetic superuser (`oidc@turbine.local`, random password, created at startup), so `RequireSuperuserAuth`, collection rules and realtime work unchanged. PocketBase's own token is ignored on `/api/` while OIDC is on.
 - Password, OTP, OAuth2 and refresh login of `_superusers` return 403.
+- Only the routes the dashboard uses are reachable with an OIDC token: `/api/pt/*`, records of the `pt_*` collections (`/api/collections/pt_*/records`), `/api/files/*` and `/api/realtime`. The rest of the PocketBase API (settings, backups, logs, collection schema, batch, other collections) returns 403, so the synthetic superuser never acts as a PocketBase administrator.
 - Every write is audited through `app.Logger()` (`sub`, `preferred_username`, `method`, `route`, `path`, `workflow_id` when present). The claims are on the request as `e.Get("oidc_claims")`.
 - Discovery is lazy: if the IdP is down at startup the app still boots and requests get 503 until discovery succeeds (retried at most every 3s).
 

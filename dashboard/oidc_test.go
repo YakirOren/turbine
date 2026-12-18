@@ -250,6 +250,26 @@ func TestOIDCRoles(t *testing.T) {
 	e.want(http.MethodGet, "/_/turbine/", "", http.StatusOK)
 }
 
+func TestOIDCOnlyDashboardRoutes(t *testing.T) {
+	idp := newFakeIdP(t, "/realms/x")
+	e := newEnv(t, oidcOpts(idp, nil))
+	operator := idp.sign(t, nil, idp.claims(realm("turbine-operator")))
+
+	e.want(http.MethodGet, "/api/collections/pt_webhooks/records", operator, http.StatusOK)
+	for _, r := range []struct{ method, url string }{
+		{http.MethodGet, "/api/settings"},
+		{http.MethodPatch, "/api/settings"},
+		{http.MethodGet, "/api/backups"},
+		{http.MethodGet, "/api/logs"},
+		{http.MethodGet, "/api/collections"},
+		{http.MethodGet, "/api/collections/pt_webhooks"},
+		{http.MethodGet, "/api/collections/_superusers/records"},
+		{http.MethodPost, "/api/batch"},
+	} {
+		e.want(r.method, r.url, operator, http.StatusForbidden)
+	}
+}
+
 func TestOIDCRealtimeFlow(t *testing.T) {
 	idp := newFakeIdP(t, "/realms/x")
 	e := newEnv(t, oidcOpts(idp, nil))

@@ -205,6 +205,30 @@ func isDataRoute(r *http.Request) bool {
 	return p == "/api" || strings.HasPrefix(p, "/api/")
 }
 
+// dashboardRoute reports the /api routes the dashboard SPA uses: the turbine
+// API, records of the pt_* collections, file downloads and realtime.
+// Everything else under /api is refused while OIDC is on, because authorized
+// requests run as a superuser.
+func dashboardRoute(r *http.Request) bool {
+	p := r.URL.Path
+	switch {
+	case p == "/api/pt" || strings.HasPrefix(p, "/api/pt/"):
+		return true
+	case p == "/api/realtime":
+		return true
+	case strings.HasPrefix(p, "/api/files/"):
+		// The SDK addresses files by collection id, so the collection cannot
+		// be checked by name here; file access still follows the record.
+		return true
+	}
+	rest, ok := strings.CutPrefix(p, "/api/collections/")
+	if !ok {
+		return false
+	}
+	col, sub, _ := strings.Cut(rest, "/")
+	return strings.HasPrefix(col, "pt_") && (sub == "records" || strings.HasPrefix(sub, "records/"))
+}
+
 func isReadMethod(m string) bool {
 	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
 }
@@ -258,6 +282,12 @@ func (a *oidcAuth) middleware(e *core.RequestEvent) error {
 
 	// Whatever PocketBase loaded from the header is not an OIDC identity.
 	e.Auth = nil
+
+	// The synthetic superuser must not reach PocketBase admin APIs (settings,
+	// backups, logs, collection schema, batch...): only what the dashboard uses.
+	if !dashboardRoute(r) {
+		return apis.NewForbiddenError("This route is not available through the dashboard login.", nil)
+	}
 
 	raw := bearerToken(r.Header.Get("Authorization"))
 	if raw == "" {
