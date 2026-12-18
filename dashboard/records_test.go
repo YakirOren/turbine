@@ -529,3 +529,11 @@ func TestDeleteWorkflow(t *testing.T) {
 		t.Fatalf("unauthenticated delete = %d", code)
 	}
 }
+
+func TestCancelWorkflowNotFound(t *testing.T) {
+	env := newTestEnv(t)
+	env.seed()
+
+	env.call(http.MethodPost, "/api/pt/workflows/nope/cancel", "", http.StatusNotFound)
+	env.call(http.MethodPost, "/api/pt/workflows/w3/cancel", "", http.StatusOK)
+}

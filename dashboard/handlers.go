@@ -22,6 +22,9 @@ func (h *handlers) cancelWorkflow(e *core.RequestEvent) error {
 		return e.BadRequestError("missing workflow id", nil)
 	}
 	if err := h.rt.Cancel(id); err != nil {
+		if errors.Is(err, &turbine.Error{Code: turbine.ErrWorkflowNotFound}) {
+			return e.NotFoundError("workflow not found", nil)
+		}
 		return e.InternalServerError("failed to cancel workflow", err)
 	}
 	return e.JSON(http.StatusOK, map[string]string{"status": "cancelled"})
