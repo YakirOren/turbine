@@ -163,7 +163,7 @@ func (rt *Runtime) Launch() error {
 
 	// Recover pending workflows before starting the queue runner
 	// to avoid racing between recovery and dequeue
-	handles, err := recoverPendingWorkflows(rt, []string{rt.executorID})
+	handles, err := recoverPendingWorkflows(rt, rt.ctx, []string{rt.executorID})
 	if err != nil {
 		return fmt.Errorf("turbine: failed to recover workflows: %w", err)
 	}

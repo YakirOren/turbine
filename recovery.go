@@ -38,25 +38,27 @@ var ErrNotLaunched = errors.New("turbine: runtime is not launched")
 // own executor ID, made callable at run time for other executors.
 //
 // For a workflow that belongs to a queue, the queue assignment is cleared: the
-// workflow goes back to ENQUEUED and any runtime listening on that queue picks
-// it up. For a workflow without a queue, it is executed again in this runtime
+// workflow goes back to ENQUEUED on its original queue (the queue name is
+// kept) and any runtime listening on that queue picks it up. For a workflow without a queue, it is executed again in this runtime
 // (and its executor ID becomes this runtime's). Only workflows of this
 // runtime's application version are considered. Each resumed attempt counts
 // toward the dead letter limit, as in a startup recovery.
 //
 // The returned handles are the workflows that were resumed. A workflow that
-// could not be resumed (for example its function is not registered here) is
-// logged and skipped.
+// could not be resumed (for example its function is not registered here, or
+// starting it failed) is logged and skipped; the others are still resumed.
 //
 // The runtime's own executor ID is ignored: its workflows are already running
 // here, and resuming them would run them twice. Empty and repeated IDs are
 // ignored too. When nothing is left, it returns no handles and a nil error
 // (never "all executors"). It returns [ErrNotLaunched] before Launch and after
-// Shutdown, and the context error when ctx is done.
+// Shutdown, and the context error when ctx is done. The recovery stops when
+// either ctx or the runtime's own context ends.
 //
 // Concurrency: for queued workflows the clear is an atomic conditional update
-// (only a PENDING row changes), so two callers resuming the same executor
-// never resume the same queued workflow twice. For workflows without a queue
+// (the row must be PENDING and still owned by the executor that was listed),
+// so two callers resuming the same executor never resume the same queued
+// workflow twice, even after another executor dequeued it in between. For workflows without a queue
 // there is no such guard in the [SystemDatabase] contract: two runtimes calling
 // RecoverPending for the same executor at the same time can both re-execute
 // the same workflow. Serialize callers (for example with a database advisory
@@ -85,7 +87,13 @@ func (rt *Runtime) RecoverPending(ctx context.Context, executorIDs ...string) ([
 		return nil, nil
 	}
 
-	handles, err := recoverPendingWorkflows(rt, ids)
+	// Honor both the caller's ctx and the runtime's: cancel when either ends.
+	opCtx, cancel := context.WithCancel(rt.ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+
+	handles, err := recoverPendingWorkflows(rt, opCtx, ids)
 	if err != nil {
 		return handles, fmt.Errorf("turbine: failed to recover pending workflows: %w", err)
 	}
@@ -95,14 +103,14 @@ func (rt *Runtime) RecoverPending(ctx context.Context, executorIDs ...string) ([
 	return handles, nil
 }
 
-func recoverPendingWorkflows(rt *Runtime, executorIDs []string) ([]Handle[any], error) {
+func recoverPendingWorkflows(rt *Runtime, ctx context.Context, executorIDs []string) ([]Handle[any], error) {
 	appVersion := []string{}
 	if rt.applicationVersion != "" {
 		appVersion = []string{rt.applicationVersion}
 	}
 
-	pendingWorkflows, err := retryWithResult(rt.ctx, func() ([]Status, error) {
-		return rt.systemDB.ListWorkflows(rt.ctx, ListWorkflowsInput{
+	pendingWorkflows, err := retryWithResult(ctx, func() ([]Status, error) {
+		return rt.systemDB.ListWorkflows(ctx, ListWorkflowsInput{
 			Status:             []StatusType{StatusPending},
 			ExecutorIDs:        executorIDs,
 			ApplicationVersion: appVersion,
@@ -117,8 +125,11 @@ func recoverPendingWorkflows(rt *Runtime, executorIDs []string) ([]Handle[any], 
 
 	for _, wf := range pendingWorkflows {
 		if wf.QueueName != "" {
-			cleared, err := retryWithResult(rt.ctx, func() (bool, error) {
-				return rt.systemDB.ClearQueueAssignment(rt.ctx, wf.ID)
+			if err := ctx.Err(); err != nil {
+				return handles, err
+			}
+			cleared, err := retryWithResult(ctx, func() (bool, error) {
+				return rt.systemDB.ClearQueueAssignment(ctx, wf.ID, wf.ExecutorID)
 			}, withRetrierLogger(rt.app.Logger()))
 			if err != nil {
 				rt.app.Logger().Error("error clearing queue assignment", "workflow_id", wf.ID, "error", err)
@@ -151,7 +162,8 @@ func recoverPendingWorkflows(rt *Runtime, executorIDs []string) ([]Handle[any], 
 		}
 		handle, err := registered.wrappedFunction(rt, wf.Input, opts...)
 		if err != nil {
-			return nil, err
+			rt.app.Logger().Error("error resuming workflow in recovery", "workflow_id", wf.ID, "name", wf.Name, "error", err)
+			continue
 		}
 		handles = append(handles, handle)
 	}
