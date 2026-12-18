@@ -4,6 +4,18 @@ Changes of this fork (`github.com/dilsonjlrjr/turbine`) on top of the upstream
 `github.com/YakirOren/turbine` releases. The module path stays
 `github.com/YakirOren/turbine`; consume the fork with a `replace` directive.
 
+## Unreleased (feature/export-recovery): recovery of other executors
+
+### Added
+- `(*Runtime).RecoverPending(ctx, executorIDs ...string) ([]Handle[any], error)`: resumes the
+  `PENDING` workflows of executors that are gone, using the same logic as the startup recovery
+  (queued workflows go back to `ENQUEUED`, workflows without a queue are re-executed locally).
+  Ignores the runtime's own executor ID, empty and repeated IDs; with no ID left it resumes nothing
+  (it never means "all executors"). Returns the new exported `ErrNotLaunched` before `Launch` and
+  after `Shutdown`. Queued workflows are safe against concurrent callers (the clear is an atomic
+  conditional update); workflows without a queue are not guarded by the `SystemDatabase` contract,
+  so serialize callers. Startup behavior is unchanged.
+
 ## Unreleased (feature/base-v0.4.0): fork rebased on upstream v0.4.0
 
 Base: upstream `v0.4.0` (`f3f2c02`). Upstream brings durable `Sleep`, `SleepUntil` and a `Recv` that
