@@ -31,6 +31,19 @@ survives restarts, with the breaking signature `Recv[R](ctx, topic, timeout) (R,
 - `sysdbtest`: new groups `DurableRecv`, `StepEnd` and `RecoveryAttempts`; the `Messaging` tests now
   insert the workflow first and use one step id per receive.
 
+### Added (dashboard)
+- `dashboard.Mount(app, rt, opts...)` takes options; existing calls compile unchanged.
+- `dashboard.WithOIDC(dashboard.OIDC{...})`: login through RH-SSO 7.x or Keycloak 17+ (Authorization
+  Code + PKCE in the SPA), token validated by JWKS on every request, viewer roles read and operator
+  roles write, every write audited (`sub`, `preferred_username`, route, workflow id). Password login
+  of `_superusers` is disabled and only the routes the dashboard uses are reachable. Without the
+  option nothing changes.
+- `dashboard.WithBasePath(dashboard.BasePath{Path: "/turbine"})`: the whole dashboard (SPA,
+  `/api/pt`, PocketBase API and realtime) under a public prefix, stripped by the fork when served by
+  `apis.Serve`, or by the proxy with `ProxyStripsPrefix: true`.
+- The SPA reads its runtime config from `<meta name="turbine-config">` and a `<base href>` injected
+  into `index.html`, so one UI build serves any base path and both login modes.
+
 ### Upgrade notes
 - In-flight workflows: the step numbering after a `Recv` differs between `feature/durable-recv` and
   this base. Drain or cancel `PENDING` workflows before upgrading.
