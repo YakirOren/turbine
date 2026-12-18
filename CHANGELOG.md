@@ -1,0 +1,46 @@
+# Changelog
+
+Changes of this fork (`github.com/dilsonjlrjr/turbine`) on top of the upstream
+`github.com/YakirOren/turbine` releases. The module path stays
+`github.com/YakirOren/turbine`; consume the fork with a `replace` directive.
+
+## Unreleased (feature/base-v0.4.0): fork rebased on upstream v0.4.0
+
+Base: upstream `v0.4.0` (`f3f2c02`). Upstream brings durable `Sleep`, `SleepUntil` and a `Recv` that
+survives restarts, with the breaking signature `Recv[R](ctx, topic, timeout) (R, bool, error)`
+(`ok == false` with a nil error is a timeout; a message sent as nil is received with `ok == true`).
+
+### Removed
+- `SystemDatabase.RecvStep`, `RecvStepInput`, `RecvStepName` and `RecvTimeoutStepName` (former
+  `feature/durable-recv`). Upstream v0.4.0 gives the same guarantee: the message is consumed and the
+  recv step checkpointed in one transaction, a replay returns the checkpoint without touching the
+  mailbox, and a timeout is checkpointed too. The `DurableRecv` conformance group was ported to the
+  upstream design and passes against the built-in SQLite.
+- The `(R, error)` signature of `Recv` kept by `feature/durable-recv`. Callers move to
+  `msg, ok, err := turbine.Recv[T](...)` and treat `!ok` as the timeout.
+
+### Changed (exported `SystemDatabase` contract)
+- `Recv` takes `RecvInput.FunctionID` and is the durable wait itself: it records the `pt.recv` step
+  start once (so a resumed wait only waits the time left), completes the step with the consumed
+  message in the same transaction, and checkpoints a timeout as an empty output. See the godoc in
+  `sysdb.go`.
+- `Send` stores a nil message as the JSON literal `null`.
+- New methods: `RecordOperationEnd` (Sleep stretches its step to the wake-up time) and
+  `ReleaseRecoveryAttempt` (a run interrupted by shutdown does not count toward the dead letter
+  queue). External implementations (PostgreSQL in turbine-adapter) must add both.
+- `sysdbtest`: new groups `DurableRecv`, `StepEnd` and `RecoveryAttempts`; the `Messaging` tests now
+  insert the workflow first and use one step id per receive.
+
+### Upgrade notes
+- In-flight workflows: the step numbering after a `Recv` differs between `feature/durable-recv` and
+  this base. Drain or cancel `PENDING` workflows before upgrading.
+- Columns used by the new methods already exist in the turbine-adapter PostgreSQL schema; no
+  migration is needed for them.
+
+### Kept from the fork (re-applied on v0.4.0)
+- Exported `SystemDatabase` and `Config.SystemDatabase` to inject an implementation (nil = built-in
+  SQLite), with the `sysdbtest` conformance suite.
+- `QueryWorkflows`, `CountWorkflows`, `ListKV` and `DeleteWorkflow`; execution state is never read
+  from the PocketBase `pt_*` tables outside the built-in SQLite implementation.
+- Dashboard: workflows and KV served from the system database (`/api/pt/workflows`, `/api/pt/kv`)
+  and read by the UI through the turbine REST data provider.
