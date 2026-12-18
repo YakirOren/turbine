@@ -3,11 +3,10 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-const isDev = process.env.NODE_ENV !== "production";
-
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  base: isDev ? "/" : "/_/turbine/",
+  // Relative assets: the server injects <base href> so one build serves any basePath.
+  base: "./",
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

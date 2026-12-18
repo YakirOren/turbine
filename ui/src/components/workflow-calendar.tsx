@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { apiPt } from "@/lib/api-pt";
 import dayjs from "dayjs";
 import { useQuery } from "@tanstack/react-query";
 import { pbClient } from "@/providers/pocketbase";
@@ -41,7 +42,7 @@ export function WorkflowCalendar({ onDayClick }: WorkflowCalendarProps) {
     queryKey: ["calendar", from, to],
     queryFn: () =>
       pbClient
-        .send<DayStat[]>(`/api/pt/calendar?from=${from}&to=${to}`, { method: "GET" }),
+        .send<DayStat[]>(apiPt(`/calendar?from=${from}&to=${to}`), { method: "GET" }),
   });
 
   const stats: DayStat[] = calendarQuery.data ?? [];

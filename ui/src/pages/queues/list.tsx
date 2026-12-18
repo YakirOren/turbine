@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { apiPt } from "@/lib/api-pt";
 import type { CrudFilters, CrudSort } from "@refinedev/core";
 import { useQuery } from "@tanstack/react-query";
 import { LayoutList } from "lucide-react";
@@ -42,7 +43,7 @@ export function QueueList() {
     queryKey: ["queues"],
     queryFn: () =>
       pbClient
-        .send<QueueInfo[]>("/api/pt/queues", { method: "GET" })
+        .send<QueueInfo[]>(apiPt("/queues"), { method: "GET" })
         .then((data) => {
           if (data.length > 0 && !selectedQueue) {
             setSelectedQueue(data[0].name);
@@ -58,7 +59,7 @@ export function QueueList() {
     queryFn: () =>
       pbClient
         .send<QueueStats>(
-          `/api/pt/queues/${encodeURIComponent(selectedQueue)}/stats`,
+          apiPt(`/queues/${encodeURIComponent(selectedQueue)}/stats`),
           { method: "GET" }
         ),
     enabled: !!selectedQueue,

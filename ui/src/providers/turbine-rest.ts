@@ -6,6 +6,7 @@ import type {
   DataProvider,
   Pagination,
 } from "@refinedev/core";
+import { apiPt } from "@/lib/api-pt";
 import type PocketBase from "pocketbase";
 
 /**
@@ -16,8 +17,8 @@ import type PocketBase from "pocketbase";
  */
 
 const ENDPOINTS: Record<string, string> = {
-  pt_workflow_status: "/api/pt/workflows",
-  pt_kv: "/api/pt/kv",
+  pt_workflow_status: apiPt("/workflows"),
+  pt_kv: apiPt("/kv"),
 };
 
 /** Largest page size and `ids` list the endpoints accept. */
@@ -244,7 +245,7 @@ export function createTurbineRestProvider(client: { send: Send }): DataProvider 
   }
 
   const provider: DataProvider = {
-    getApiUrl: () => "/api/pt",
+    getApiUrl: () => apiPt(),
 
     async getList<TData extends BaseRecord = BaseRecord>({
       resource,

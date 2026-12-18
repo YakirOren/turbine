@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiPt } from "@/lib/api-pt";
 import { useRefetchOnTerminal } from "@/hooks/use-refetch-on-terminal";
 import { useNavigate, useParams } from "react-router";
 import { useList, useShow } from "@refinedev/core";
@@ -220,7 +221,7 @@ function StepFlowContent({ workflowId }: { workflowId: string }) {
         queryKey: ["steps-tree", currentWorkflowId],
         queryFn: () =>
             pbClient.send<StepsTreeResponse>(
-                `/api/pt/workflows/${currentWorkflowId}/steps-tree`,
+                apiPt(`/workflows/${currentWorkflowId}/steps-tree`),
                 { method: "GET" }
             ),
         refetchInterval: isTerminal ? false : 2000,

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { apiPt } from "@/lib/api-pt";
 import { useQuery } from "@tanstack/react-query";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { pbClient } from "@/providers/pocketbase";
@@ -103,7 +104,7 @@ export function CalendarView({ timeRange = "all", name, status, tag, onDayClick 
     queryKey: ["activity", queryParams],
     queryFn: () =>
       pbClient
-        .send<BucketStat[]>(`/api/pt/calendar?${queryParams}`, { method: "GET" }),
+        .send<BucketStat[]>(apiPt(`/calendar?${queryParams}`), { method: "GET" }),
   });
 
   const stats: BucketStat[] = calendarQuery.data ?? [];
