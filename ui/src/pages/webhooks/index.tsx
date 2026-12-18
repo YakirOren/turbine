@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useCanWrite } from "@/hooks/use-can-write";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -63,6 +64,7 @@ function timeAgo(dateStr: string): string {
 }
 
 export function WebhookList() {
+  const canWrite = useCanWrite();
   const invalidate = useInvalidate();
   const [editing, setEditing] = useState<{ id: string | null } | null>(null);
   const editingId = editing?.id ?? null;
@@ -164,7 +166,7 @@ export function WebhookList() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold tracking-tight">Webhooks</h1>
-        <Button size="sm" onClick={openAdd}>
+        <Button size="sm" onClick={openAdd} disabled={!canWrite}>
           <Plus className="mr-1.5 h-3.5 w-3.5" />
           Add Webhook
         </Button>
@@ -228,6 +230,7 @@ export function WebhookList() {
                     <Switch
                       checked={record.enabled}
                       onCheckedChange={() => toggleMutation.mutate(record)}
+                      disabled={!canWrite}
                       aria-label={`${record.enabled ? "Disable" : "Enable"} webhook`}
                     />
                   </TableCell>
@@ -244,6 +247,7 @@ export function WebhookList() {
                         size="icon"
                         className="h-8 w-8 text-muted-foreground hover:text-foreground"
                         onClick={() => openEdit(record)}
+                        disabled={!canWrite}
                         aria-label={`Edit webhook ${record.url}`}
                       >
                         <Pencil className="h-4 w-4" />
@@ -255,6 +259,7 @@ export function WebhookList() {
                             size="icon"
                             className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                             aria-label={`Delete webhook ${record.url}`}
+                            disabled={!canWrite}
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>

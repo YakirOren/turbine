@@ -1,4 +1,6 @@
 import { useShow, useList, useInvalidate, useDelete } from "@refinedev/core";
+import { apiPt } from "@/lib/api-pt";
+import { useCanWrite } from "@/hooks/use-can-write";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -87,7 +89,7 @@ function CancelResumeActions({
   const invalidate = useInvalidate();
   const mutation = useMutation({
     mutationFn: async (action: "cancel" | "resume") => {
-      await pbClient.send(`/api/pt/workflows/${workflowId}/${action}`, { method: "POST" });
+      await pbClient.send(apiPt(`/workflows/${workflowId}/${action}`), { method: "POST" });
       return action;
     },
     onSuccess: (action) => {
@@ -131,7 +133,7 @@ function ApprovalActions({ workflowId }: { workflowId: string }) {
   const invalidate = useInvalidate();
   const mutation = useMutation({
     mutationFn: async (approved: boolean) => {
-      await pbClient.send(`/api/pt/workflows/${workflowId}/approve`, {
+      await pbClient.send(apiPt(`/workflows/${workflowId}/approve`), {
         method: "POST",
         body: { approved, comment: "" },
       });
@@ -185,6 +187,7 @@ export function WorkflowSidebar({
 }) {
   const navigate = useNavigate();
   const { mutate: deleteWorkflow } = useDelete();
+  const canWrite = useCanWrite();
 
   const { query } = useShow({
     resource: "pt_workflow_status",
@@ -276,10 +279,11 @@ export function WorkflowSidebar({
                 <CancelResumeActions
                   key={workflowId}
                   workflowId={workflowId}
-                  canCancel={canCancel}
-                  canResume={canResume}
+                  canCancel={canCancel && canWrite}
+                  canResume={canResume && canWrite}
                 />
                 <div className="flex-1" />
+                {canWrite && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button
@@ -323,9 +327,10 @@ export function WorkflowSidebar({
                     </AlertDialogFooter>
                   </AlertDialogContent>
                 </AlertDialog>
+                )}
               </div>
 
-              {typeof record.app_status === "string" && record.app_status === "waiting for approval" && (
+              {typeof record.app_status === "string" && record.app_status === "waiting for approval" && canWrite && (
                 <ApprovalActions key={workflowId} workflowId={workflowId} />
               )}
 

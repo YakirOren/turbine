@@ -1,13 +1,16 @@
 import {Authenticated, Refine} from "@refinedev/core";
 import routerProvider, {CatchAllNavigate, NavigateToResource,} from "@refinedev/react-router";
 import {BrowserRouter, Navigate, Outlet, Route, Routes} from "react-router";
-import {pbAuthProvider, pbDataProvider, pbLiveProvider, turbineRestProvider,} from "@/providers/pocketbase";
+import {accessControlProvider, oidcAuth, pbClient, pbAuthProvider, pbDataProvider, pbLiveProvider, turbineRestProvider,} from "@/providers/pocketbase";
 import {Layout} from "@/components/layout";
 import {WorkflowList} from "@/pages/workflows/list";
 import {WorkflowSteps} from "@/pages/workflows/steps";
 import {QueueList} from "@/pages/queues/list";
 import {ScheduledList} from "@/pages/scheduled/list";
 import {LoginPage} from "@/pages/login";
+import {CallbackPage} from "@/pages/callback";
+import {ForbiddenPage} from "@/pages/forbidden";
+import {routerBasename} from "@/lib/config";
 import {KVList} from "@/pages/kv/index";
 import {SettingsLayout} from "@/pages/settings/index";
 import {WebhookList} from "@/pages/webhooks/index";
@@ -22,13 +25,22 @@ function PaddedOutlet() {
     );
 }
 
+/** Unauthenticated: login, except a signed-in user without any role goes to the forbidden screen. */
+function UnauthenticatedFallback() {
+    if (oidcAuth && pbClient.authStore.token && oidcAuth.level() === "none") {
+        return <Navigate to="/forbidden" replace/>;
+    }
+    return <CatchAllNavigate to="/login"/>;
+}
+
 function App() {
     return (
-        <BrowserRouter basename={import.meta.env.DEV ? "/" : "/_/turbine"}>
+        <BrowserRouter basename={routerBasename()}>
             <Refine
                 routerProvider={routerProvider}
                 dataProvider={{default: pbDataProvider, turbine: turbineRestProvider}}
                 authProvider={pbAuthProvider}
+                accessControlProvider={accessControlProvider}
                 liveProvider={pbLiveProvider}
                 resources={[
                     {
@@ -53,7 +65,7 @@ function App() {
                         element={
                             <Authenticated
                                 key="authenticated-routes"
-                                fallback={<CatchAllNavigate to="/login"/>}
+                                fallback={<UnauthenticatedFallback/>}
                             >
                                 <Layout/>
                             </Authenticated>
@@ -79,6 +91,9 @@ function App() {
                             </Route>
                         </Route>
                     </Route>
+
+                    <Route path="/callback" element={<CallbackPage/>}/>
+                    <Route path="/forbidden" element={<ForbiddenPage/>}/>
 
                     {/* Public routes, logged-in users redirected to dashboard */}
                     <Route

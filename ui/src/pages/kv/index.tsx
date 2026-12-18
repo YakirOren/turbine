@@ -1,4 +1,5 @@
 import { useState, useMemo, useId } from "react";
+import { useCanWrite } from "@/hooks/use-can-write";
 import { useCreate, useDelete, useInvalidate, useList, useUpdate } from "@refinedev/core";
 import { useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
@@ -56,6 +57,7 @@ interface KVFormValues {
 }
 
 export function KVList() {
+  const canWrite = useCanWrite();
   const id = useId();
   const invalidate = useInvalidate();
   const [editing, setEditing] = useState<{ record: KVRecord | null } | null>(null);
@@ -226,7 +228,7 @@ export function KVList() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold tracking-tight">KV Store</h1>
-        <Button size="sm" onClick={openAdd}>
+        <Button size="sm" onClick={openAdd} disabled={!canWrite}>
           <Plus className="mr-1.5 h-3.5 w-3.5" />
           Add Key
         </Button>
@@ -287,6 +289,7 @@ export function KVList() {
                         size="icon"
                         className="h-8 w-8 text-muted-foreground hover:text-foreground"
                         onClick={() => openEdit(record)}
+                        disabled={!canWrite}
                         aria-label={`Edit key ${record.key}`}
                       >
                         <Pencil className="h-4 w-4" />
@@ -298,6 +301,7 @@ export function KVList() {
                             size="icon"
                             className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                             aria-label={`Delete key ${record.key}`}
+                            disabled={!canWrite}
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>

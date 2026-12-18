@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCanWrite } from "@/hooks/use-can-write";
 import { pbClient } from "@/providers/pocketbase";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
@@ -44,6 +45,7 @@ import type { PtSchedulesResponse } from "@/types/pocketbase-types";
 type Schedule = PtSchedulesResponse;
 
 export function ScheduledList() {
+  const canWrite = useCanWrite();
   const queryClient = useQueryClient();
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -177,6 +179,7 @@ export function ScheduledList() {
                   <Switch
                     checked={s.enabled}
                     onCheckedChange={() => handleToggle(s)}
+                    disabled={!canWrite}
                     aria-label={`${s.enabled ? "Disable" : "Enable"} schedule`}
                   />
                 </TableCell>
@@ -203,6 +206,7 @@ export function ScheduledList() {
                         className="h-8 w-8 text-muted-foreground hover:text-foreground"
                         aria-label={`Edit schedule for ${s.workflow_fqn}`}
                         onClick={() => setEditingId(s.id)}
+                        disabled={!canWrite}
                       >
                         <Pencil className="h-4 w-4" />
                       </Button>
@@ -213,6 +217,7 @@ export function ScheduledList() {
                           size="icon"
                           className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                           aria-label={`Delete schedule for ${s.workflow_fqn}`}
+                          disabled={!canWrite}
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>

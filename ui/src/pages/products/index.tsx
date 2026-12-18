@@ -1,4 +1,6 @@
 import { useState, useMemo } from "react";
+import { useCanWrite } from "@/hooks/use-can-write";
+import { apiPt } from "@/lib/api-pt";
 import { useList, useInvalidate } from "@refinedev/core";
 import { useMutation } from "@tanstack/react-query";
 import { Package, Download, RefreshCw } from "lucide-react";
@@ -56,6 +58,7 @@ import type { CrudFilters } from "@refinedev/core";
 type Product = PtProductsResponse<Record<string, unknown>>;
 
 export function ProductList() {
+  const canWrite = useCanWrite();
   const invalidate = useInvalidate();
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<"all" | "sent" | "failed" | "stored">("all");
@@ -112,7 +115,7 @@ export function ProductList() {
 
   const resendMutation = useMutation({
     mutationFn: async (product: Product) => {
-      const res = await pbClient.send(`/api/pt/products/${product.id}/resend`, { method: "POST" });
+      const res = await pbClient.send(apiPt(`/products/${product.id}/resend`), { method: "POST" });
       if (res?.error) throw new Error(res.error);
     },
     onSuccess: () => {
@@ -287,6 +290,7 @@ export function ProductList() {
                         className="h-8 w-8 text-muted-foreground hover:text-foreground"
                         onClick={() => setProductToResend(p)}
                         aria-label="Resend product"
+                        disabled={!canWrite}
                       >
                         <RefreshCw className="h-4 w-4" />
                       </Button>

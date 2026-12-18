@@ -1,4 +1,6 @@
 import { useState, useId, useMemo, useRef, useCallback } from "react";
+import { useCanWrite } from "@/hooks/use-can-write";
+import { apiPt } from "@/lib/api-pt";
 import { Play, Loader2, Clock, Repeat } from "lucide-react";
 import { toast } from "sonner";
 import { useInvalidate } from "@refinedev/core";
@@ -80,6 +82,7 @@ const triggerFormSchema = z.object({
 type TriggerFormValues = z.infer<typeof triggerFormSchema>;
 
 export function TriggerRunButton() {
+  const canWrite = useCanWrite();
   const id = useId();
   const invalidate = useInvalidate();
   const [open, setOpen] = useState(false);
@@ -202,7 +205,7 @@ export function TriggerRunButton() {
       const values = getValues();
       if (values.timing === "now") {
         const res = await pbClient.send<{ workflow_id: string }>(
-          "/api/pt/trigger",
+          apiPt("/trigger"),
           {
             method: "POST",
             body: {
@@ -322,6 +325,8 @@ export function TriggerRunButton() {
   };
 
   const submitLabels = SUBMIT_LABELS[timing];
+
+  if (!canWrite) return null;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>

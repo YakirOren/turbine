@@ -7,6 +7,7 @@ import {Input} from "@/components/ui/input";
 import {Card, CardContent, CardHeader, CardTitle} from "@/components/ui/card";
 import {toast} from "sonner";
 import {TurbineLogo} from "@/components/turbine-logo";
+import {cfg} from "@/lib/config";
 import {Form, FormControl, FormField, FormItem, FormLabel, FormMessage,} from "@/components/ui/form";
 
 const loginSchema = z.object({
@@ -17,6 +18,29 @@ const loginSchema = z.object({
 type LoginValues = z.infer<typeof loginSchema>;
 
 export function LoginPage() {
+    return cfg.auth === "oidc" ? <OidcLogin/> : <PasswordLogin/>;
+}
+
+function OidcLogin() {
+    const {mutate: login, isPending} = useLogin();
+    return (
+        <div className="flex h-screen items-center justify-center bg-background p-4">
+            <Card className="w-full max-w-sm">
+                <CardHeader className="text-center">
+                    <TurbineLogo className="mx-auto mb-2 h-10 w-10 text-primary"/>
+                    <CardTitle>Turbine Dashboard</CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <Button className="w-full" disabled={isPending} onClick={() => login({})}>
+                        {isPending ? "Redirecting..." : "Sign in with SSO"}
+                    </Button>
+                </CardContent>
+            </Card>
+        </div>
+    );
+}
+
+function PasswordLogin() {
     const {mutate: login, isPending} = useLogin();
 
     const form = useForm<LoginValues>({
